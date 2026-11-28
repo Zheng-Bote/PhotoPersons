@@ -1,6 +1,6 @@
 ---
 feature: photo-scan
-status: draft
+status: implemented
 archive-after:
 touches:
   - Cargo.toml
