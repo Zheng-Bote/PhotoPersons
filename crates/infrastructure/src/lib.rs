@@ -7,8 +7,8 @@ pub mod config;
 pub mod logging;
 
 pub use config::{
-    Backend, Channel, Clustering, Confidence, Config, ConfigError, Database, Detector, Method,
-    Models,
+    Backend, Channel, Clustering, Confidence, Config, ConfigError, Database, Detector, Embedding,
+    Method, Models,
 };
 pub use logging::{
     ALLOWED_FIELDS, LogError, LogFormat, init, init_at, scan_finished, subscriber, subscriber_at,

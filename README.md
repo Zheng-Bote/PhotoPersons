@@ -78,9 +78,34 @@ gesichter:      24017
 fehlgeschlagen: 0
 ```
 
-Je Gesicht werden Bereich und Zuversicht gespeichert — kein Bildausschnitt.
-Ein anderes Modell erzeugt eigene Einträge; die Herkunft bleibt damit
-nachvollziehbar.
+Je Gesicht werden Bereich, Zuversicht und die fünf Landmarken gespeichert —
+kein Bildausschnitt. Ein anderes Modell erzeugt eigene Einträge; die Herkunft
+bleibt damit nachvollziehbar.
+
+### Embeddings berechnen
+
+```bash
+photopersons embed
+```
+
+Für jedes erkannte Gesicht wird ein 512-dimensionaler Vektor berechnet, an Augen,
+Nase und Mundwinkeln ausgerichtet und auf Länge eins skaliert. Der Vektor ist
+die Grundlage für Clustering und Wiedererkennung.
+
+```text
+berechnet:        24017
+übersprungen:     0
+ohne landmarken:  0
+fehlgeschlagen:   0
+```
+
+**Ausgerichtet, nicht zugeschnitten.** ArcFace erwartet 112×112-Ausschnitte mit
+festen Landmarkenpositionen. Ein unausgerichteter Rechteckschnitt liefert einen
+Vektor, der plausibel aussieht und nichts bedeutet — solche Vektoren entstehen
+hier nicht: Gesichter ohne Landmarken werden gezählt und übergangen.
+
+Ein zweiter Lauf ist billig: Was schon einen Vektor hat, wird übersprungen. Jedes
+Foto wird dabei nur einmal gelesen, auch wenn mehrere Gesichter darauf warten.
 
 **Ein Modell wird nicht mitgeliefert.** Es muss als ONNX-Datei vorliegen, und
 der Pfad steht in `models.detector`. Fehlt sie, endet der Befehl mit einer
@@ -120,6 +145,12 @@ enable_exif = false       # Default: aus
 [clustering]
 method = "hdbscan"        # hdbscan | dbscan | agglomerative
 threshold = 0.45
+
+[embedding]
+size = 112
+mean = [127.5, 127.5, 127.5]   # ArcFace-Referenz
+std = [127.5, 127.5, 127.5]
+dimensions = 512
 
 [detector]
 size = 640

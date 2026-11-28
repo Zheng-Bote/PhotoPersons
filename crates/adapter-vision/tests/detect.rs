@@ -210,3 +210,35 @@ fn channel_order_changes_the_tensor() {
     assert_eq!(channel(&bgr.values, 1), 20.0, "Grün bleibt in der Mitte");
     assert_eq!(channel(&bgr.values, 2), 10.0, "BGR: Kanal 2 ist Rot");
 }
+
+// face-embedding AC-1: Ein Modell mit `landms`-Tensor liefert Landmarken, und
+// sie liegen im Bild — nicht in Modellkoordinaten.
+#[test]
+fn landmarks_are_reported_and_inside_the_image() {
+    let detector = OnnxDetector::load(fixture_path(), settings()).expect("Modell laden");
+    let bytes = png(64, 64);
+    let faces = detector
+        .detect(ImageRef::new(&bytes, ImageFormat::Png))
+        .expect("Erkennung");
+
+    assert_eq!(faces.len(), 1);
+    let landmarks = faces[0].landmarks().expect("Landmarken fehlen");
+    for point in landmarks.points {
+        assert!((0.0..64.0).contains(&point.x), "{point:?}");
+        assert!((0.0..64.0).contains(&point.y), "{point:?}");
+    }
+}
+
+// face-embedding AC-1: Ein Modell ohne `landms`-Tensor liefert keine
+// Landmarken — nicht etwa Nullpunkte, die in der Ausrichtung landen würden.
+#[test]
+fn model_without_landmarks_reports_none() {
+    let detector = OnnxDetector::load(softmax_fixture(), softmax_settings()).expect("Modell laden");
+    let bytes = png(64, 64);
+    let faces = detector
+        .detect(ImageRef::new(&bytes, ImageFormat::Png))
+        .expect("Erkennung");
+
+    assert_eq!(faces.len(), 1);
+    assert_eq!(faces[0].landmarks(), None);
+}

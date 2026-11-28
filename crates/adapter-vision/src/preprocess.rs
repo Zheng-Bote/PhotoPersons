@@ -96,6 +96,25 @@ impl Letterbox {
         self.size
     }
 
+    /// Rechnet einen Punkt aus Modellkoordinaten in Bildkoordinaten um.
+    ///
+    /// Punkte werden auf das Bild begrenzt: Eine Landmarke außerhalb wäre kein
+    /// Messwert, sondern ein Artefakt des Auffüllrands.
+    #[must_use]
+    pub fn point_to_image(
+        self,
+        point: photopersons_domain::Landmark,
+        width: u32,
+        height: u32,
+    ) -> photopersons_domain::Landmark {
+        let x = (point.x - self.pad_x) / self.scale;
+        let y = (point.y - self.pad_y) / self.scale;
+        photopersons_domain::Landmark::new(
+            x.clamp(0.0, width as f32 - 1.0),
+            y.clamp(0.0, height as f32 - 1.0),
+        )
+    }
+
     /// Rechnet eine Box aus Modellkoordinaten in Bildkoordinaten um und
     /// schneidet sie am Bildrand ab.
     ///

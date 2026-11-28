@@ -18,6 +18,8 @@
 // Umrechnung nach f32 ist bewusst; Lints würden hier nur Rauschen erzeugen.
 #![allow(clippy::cast_precision_loss)]
 
+use photopersons_domain::Landmark;
+
 use crate::preprocess::ModelBox;
 
 /// Ein Anker in Mittelpunkt-Koordinaten.
@@ -40,6 +42,9 @@ pub struct Detection {
     pub area: ModelBox,
     /// Zuversicht zwischen 0 und 1.
     pub confidence: f32,
+    /// Die fünf Landmarken in Modellkoordinaten, falls der Modelltensor sie
+    /// enthält.
+    pub landmarks: Option<[Landmark; 5]>,
 }
 
 /// Anker-Konfiguration eines RetinaFace-Modells.
@@ -180,6 +185,7 @@ pub fn decode(
     variance: [f32; 2],
     threshold: f32,
     mode: ConfidenceMode,
+    landmarks: Option<&[f32]>,
 ) -> Result<Vec<Detection>, String> {
     if locations.len() != anchors.len() * 4 {
         return Err(format!(
@@ -193,6 +199,15 @@ pub fn decode(
             "Der Zuversicht-Tensor hat {} Werte, erwartet sind {}.",
             confidences.len(),
             anchors.len() * 2
+        ));
+    }
+    if let Some(values) = landmarks
+        && values.len() != anchors.len() * 10
+    {
+        return Err(format!(
+            "Der Landmarken-Tensor hat {} Werte, erwartet sind {}.",
+            values.len(),
+            anchors.len() * 10
         ));
     }
 
@@ -214,6 +229,19 @@ pub fn decode(
         let width = anchor.width * (offsets[2] * variance[1]).exp();
         let height = anchor.height * (offsets[3] * variance[1]).exp();
 
+        // Landmarken liegen wie die Box als Offset relativ zum Anker vor:
+        // Mittelpunkt plus Offset, skaliert mit Varianz und Ankergröße.
+        let points = landmarks.map(|values| {
+            std::array::from_fn(|point| {
+                let dx = values[index * 10 + point * 2];
+                let dy = values[index * 10 + point * 2 + 1];
+                Landmark::new(
+                    anchor.center_x + dx * variance[0] * anchor.width,
+                    anchor.center_y + dy * variance[0] * anchor.height,
+                )
+            })
+        });
+
         found.push(Detection {
             area: ModelBox::new(
                 center_x - width / 2.0,
@@ -222,6 +250,7 @@ pub fn decode(
                 height,
             ),
             confidence,
+            landmarks: points,
         });
     }
 
@@ -358,6 +387,7 @@ mod tests {
             config.variance,
             0.5,
             ConfidenceMode::Logits,
+            None,
         )
         .expect("Dekodierung");
 
@@ -378,6 +408,7 @@ mod tests {
             config.variance,
             0.5,
             ConfidenceMode::Logits,
+            None,
         )
         .expect("Dekodierung");
         assert!(
@@ -404,6 +435,7 @@ mod tests {
             config.variance,
             0.6,
             ConfidenceMode::Logits,
+            None,
         )
         .expect("Dekodierung");
         assert_eq!(below.len(), 0);
@@ -415,6 +447,7 @@ mod tests {
             config.variance,
             0.4,
             ConfidenceMode::Logits,
+            None,
         )
         .expect("Dekodierung");
         assert_eq!(above.len(), 1);
@@ -434,7 +467,8 @@ mod tests {
                 &anchors,
                 config.variance,
                 0.5,
-                ConfidenceMode::Logits
+                ConfidenceMode::Logits,
+                None
             )
             .is_err()
         );
@@ -445,7 +479,8 @@ mod tests {
                 &anchors,
                 config.variance,
                 0.5,
-                ConfidenceMode::Logits
+                ConfidenceMode::Logits,
+                None
             )
             .is_err()
         );
@@ -470,6 +505,7 @@ mod tests {
             config.variance,
             0.5,
             ConfidenceMode::Softmax,
+            None,
         )
         .expect("Dekodierung");
         assert_eq!(from_softmax.len(), 1);
@@ -485,6 +521,7 @@ mod tests {
             config.variance,
             0.5,
             ConfidenceMode::Logits,
+            None,
         )
         .expect("Dekodierung");
         assert_eq!(from_logits.len(), 1);
@@ -514,6 +551,7 @@ mod tests {
             config.variance,
             0.9,
             ConfidenceMode::Softmax,
+            None,
         )
         .expect("Dekodierung");
         assert_eq!(softmax_hits.len(), 1);
@@ -525,6 +563,7 @@ mod tests {
             config.variance,
             0.9,
             ConfidenceMode::Logits,
+            None,
         )
         .expect("Dekodierung");
         assert_eq!(
@@ -544,14 +583,17 @@ mod tests {
             Detection {
                 area: same,
                 confidence: 0.7,
+                landmarks: None,
             },
             Detection {
                 area: same,
                 confidence: 0.95,
+                landmarks: None,
             },
             Detection {
                 area: far,
                 confidence: 0.6,
+                landmarks: None,
             },
         ];
 
@@ -579,6 +621,7 @@ mod tests {
             config.variance,
             0.5,
             ConfidenceMode::Logits,
+            None,
         )
         .expect("Dekodierung");
         assert_eq!(found.len(), 2);
@@ -592,14 +635,17 @@ mod tests {
             Detection {
                 area: ModelBox::new(0.0, 0.0, 1.0, 1.0),
                 confidence: 0.9,
+                landmarks: None,
             },
             Detection {
                 area: ModelBox::new(50.0, 50.0, 1.0, 1.0),
                 confidence: 0.8,
+                landmarks: None,
             },
             Detection {
                 area: ModelBox::new(90.0, 90.0, 1.0, 1.0),
                 confidence: 0.7,
+                landmarks: None,
             },
         ];
         assert_eq!(non_maximum_suppression(detections, 0.4, 2).len(), 2);

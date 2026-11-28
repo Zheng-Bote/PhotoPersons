@@ -7,8 +7,8 @@
 //! verlieren (`constitution.md`, Architektur 6).
 
 use crate::embedding::ModelName;
-use crate::geometry::FaceBox;
-use crate::ids::PhotoId;
+use crate::geometry::{FaceBox, Landmarks};
+use crate::ids::{FaceId, PhotoId};
 
 /// Ein erkanntes und gespeichertes Gesicht.
 #[derive(Debug, Clone, PartialEq)]
@@ -21,10 +21,12 @@ pub struct StoredFace {
     pub confidence: f32,
     /// Modell, das dieses Gesicht gefunden hat.
     pub model: ModelName,
+    /// Die fünf Landmarken, falls der Detektor sie geliefert hat.
+    pub landmarks: Option<Landmarks>,
 }
 
 impl StoredFace {
-    /// Legt ein gespeichertes Gesicht an.
+    /// Legt ein gespeichertes Gesicht ohne Landmarken an.
     #[must_use]
     pub const fn new(photo: PhotoId, area: FaceBox, confidence: f32, model: ModelName) -> Self {
         Self {
@@ -32,6 +34,53 @@ impl StoredFace {
             area,
             confidence,
             model,
+            landmarks: None,
+        }
+    }
+
+    /// Ergänzt die Landmarken.
+    #[must_use]
+    pub const fn with_landmarks(mut self, landmarks: Landmarks) -> Self {
+        self.landmarks = Some(landmarks);
+        self
+    }
+}
+
+/// Ein Gesicht, das noch auf sein Embedding wartet.
+///
+/// Der Pfad ist die Fundstelle, aus der der Ausschnitt geschnitten wird. Er
+/// steht hier, damit der Dienst mehrere Gesichter desselben Fotos mit einem
+/// Lesevorgang bearbeiten kann.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FaceToEmbed {
+    /// Kennung des Gesichts.
+    pub face: FaceId,
+    /// Das Foto, in dem das Gesicht liegt.
+    pub photo: PhotoId,
+    /// Eine Fundstelle des Fotos.
+    pub path: String,
+    /// Lage und Größe im Bild.
+    pub area: FaceBox,
+    /// Die fünf Landmarken im Bild.
+    pub landmarks: Landmarks,
+}
+
+impl FaceToEmbed {
+    /// Legt einen Arbeitsauftrag an.
+    #[must_use]
+    pub const fn new(
+        face: FaceId,
+        photo: PhotoId,
+        path: String,
+        area: FaceBox,
+        landmarks: Landmarks,
+    ) -> Self {
+        Self {
+            face,
+            photo,
+            path,
+            area,
+            landmarks,
         }
     }
 }
