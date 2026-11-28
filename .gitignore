@@ -1,2 +1,10 @@
+# Lokale Daten und Beispielbilder bleiben auf dem Rechner.
+# Fotos von Personen gehören nicht ins Repository (constitution.md, Security 8).
 data/
+Examples/
+
+# Build-Ausgaben
 /target/
+
+# macOS
+.DS_Store
