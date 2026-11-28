@@ -18,10 +18,13 @@ use photopersons_adapter_vision::{
     OnnxDetector, Requested,
 };
 use photopersons_application::{
-    Application, DetectService, DetectSummary, EmbedService, EmbedSummary, ScanService, ScanSummary,
+    Application, ClusterService, ClusterSummary, DetectService, DetectSummary, EmbedService,
+    EmbedSummary, ScanService, ScanSummary,
 };
 use photopersons_domain::{FaceDetector, FaceEmbedder, ScanError, StorageError, VisionError};
-use photopersons_infrastructure::{Channel, Confidence, Config, ConfigError, LogError, LogFormat};
+use photopersons_infrastructure::{
+    Channel, Confidence, Config, ConfigError, LogError, LogFormat, Method,
+};
 
 /// Gesichtserkennung für große Fotobestände — vollständig lokal.
 #[derive(Debug, Parser)]
@@ -67,6 +70,8 @@ pub enum Command {
     Detect,
     /// Berechnet Embeddings für alle Gesichter, die noch keinen Vektor haben.
     Embed,
+    /// Gruppiert die Gesichter nach Ähnlichkeit.
+    Cluster,
 }
 
 /// Ausgabeformat des Logs auf der Kommandozeile.
@@ -113,6 +118,8 @@ pub enum CliError {
     Detect(photopersons_application::DetectError),
     /// Das Berechnen der Embeddings ist gescheitert.
     Embed(photopersons_application::EmbedError),
+    /// Das Gruppieren ist gescheitert.
+    Cluster(photopersons_application::ClusterError),
     /// Das Modell ließ sich nicht laden.
     Vision(VisionError),
 }
@@ -127,6 +134,7 @@ impl std::fmt::Display for CliError {
             Self::Path(path) => write!(f, "Der Pfad ist nicht darstellbar: {path}"),
             Self::Detect(error) => write!(f, "{error}"),
             Self::Embed(error) => write!(f, "{error}"),
+            Self::Cluster(error) => write!(f, "{error}"),
             Self::Vision(error) => write!(f, "Die Erkennung ist nicht möglich: {error}"),
         }
     }
@@ -161,6 +169,12 @@ impl From<photopersons_application::DetectError> for CliError {
 impl From<photopersons_application::EmbedError> for CliError {
     fn from(value: photopersons_application::EmbedError) -> Self {
         Self::Embed(value)
+    }
+}
+
+impl From<photopersons_application::ClusterError> for CliError {
+    fn from(value: photopersons_application::ClusterError) -> Self {
+        Self::Cluster(value)
     }
 }
 
@@ -215,6 +229,7 @@ pub fn execute(cli: &Cli) -> Result<(), CliError> {
         Some(Command::Scan { paths }) => scan(&config, paths),
         Some(Command::Detect) => detect(&config),
         Some(Command::Embed) => embed(&config),
+        Some(Command::Cluster) => cluster(&config),
     }
 }
 
@@ -334,6 +349,46 @@ fn embed(config: &Config) -> Result<(), CliError> {
     let summary = EmbedService::new(&embedder, &repository, &loader).run()?;
     print_embed_summary(&summary);
     Ok(())
+}
+
+/// Gruppiert die Vektoren des Embedding-Modells.
+fn cluster(config: &Config) -> Result<(), CliError> {
+    let model = photopersons_domain::ModelName::new(&config.models.embedding)
+        .map_err(|error| CliError::Path(error.to_string()))?;
+    let settings = photopersons_domain::ClusterSettings {
+        min_points: config.clustering.min_points,
+        min_cluster_size: config.clustering.min_cluster_size,
+    };
+    let method = match config.clustering.method {
+        Method::Hdbscan => photopersons_domain::Method::Hdbscan,
+        Method::Dbscan => photopersons_domain::Method::Dbscan,
+    };
+
+    let repository = SqlitePhotoRepository::open(&config.database.path)?;
+    tracing::info!(
+        model = model.as_str(),
+        method = %method,
+        threshold = config.clustering.threshold,
+        "gruppierung startet"
+    );
+
+    let summary = ClusterService::new(
+        &repository,
+        &model,
+        method,
+        config.clustering.threshold,
+        settings,
+    )
+    .run()?;
+    print_cluster_summary(&summary);
+    Ok(())
+}
+
+fn print_cluster_summary(summary: &ClusterSummary) {
+    println!("gesichter:   {}", summary.faces);
+    println!("gruppen:     {}", summary.groups);
+    println!("größte:      {}", summary.largest);
+    println!("rauschen:    {}", summary.noise);
 }
 
 fn print_embed_summary(summary: &EmbedSummary) {

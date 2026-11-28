@@ -13,9 +13,9 @@ use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use photopersons_domain::{
-    DetectedFace, Embedding, EmbeddingScope, EmbeddingStore, FaceBox, FaceId, FaceStore,
-    FaceToEmbed, Landmarks, ModelName, PhotoId, PhotoRepository, PhotoToProcess, Sha256Digest,
-    StorageError, StoredFace, StoredFile,
+    ClusterId, ClusterStore, DetectedFace, Embedding, EmbeddingScope, EmbeddingStore, FaceBox,
+    FaceId, FaceStore, FaceToEmbed, Landmarks, ModelName, PhotoId, PhotoRepository, PhotoToProcess,
+    Sha256Digest, StorageError, StoredCluster, StoredFace, StoredFile,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -24,7 +24,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 /// 1 — Bilder und Fundstellen.
 /// 2 — erkannte Gesichter je Modell.
 /// 3 — Landmarken an den Gesichtern, Embeddings je Gesicht und Modell.
-pub const SCHEMA_VERSION: i64 = 3;
+/// 4 — Gruppen ähnlicher Gesichter.
+pub const SCHEMA_VERSION: i64 = 4;
 
 /// Fotobestand in einer SQLite-Datei.
 #[derive(Debug)]
@@ -204,6 +205,29 @@ fn migrate(connection: &Connection) -> Result<(), StorageError> {
                  );
                  CREATE INDEX IF NOT EXISTS idx_embeddings_model ON embeddings(model);
                  PRAGMA user_version = 3;
+                 COMMIT;",
+            )
+            .map_err(|error| unavailable(&error))?;
+    }
+
+    if current < 4 {
+        connection
+            .execute_batch(
+                "BEGIN;
+                 CREATE TABLE IF NOT EXISTS clusters (
+                     id         INTEGER PRIMARY KEY,
+                     model      TEXT    NOT NULL,
+                     method     TEXT    NOT NULL,
+                     created_at INTEGER NOT NULL
+                 );
+                 CREATE TABLE IF NOT EXISTS cluster_members (
+                     cluster_id INTEGER NOT NULL REFERENCES clusters(id) ON DELETE CASCADE,
+                     face_id    INTEGER NOT NULL REFERENCES faces(id) ON DELETE CASCADE,
+                     PRIMARY KEY (cluster_id, face_id)
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_clusters_model ON clusters(model);
+                 CREATE INDEX IF NOT EXISTS idx_cluster_members_face ON cluster_members(face_id);
+                 PRAGMA user_version = 4;
                  COMMIT;",
             )
             .map_err(|error| unavailable(&error))?;
@@ -665,5 +689,121 @@ impl EmbeddingStore for SqlitePhotoRepository {
             Some(bytes) => unpack_embedding(&bytes, model).map(Some),
             None => Ok(None),
         }
+    }
+}
+
+impl ClusterStore for SqlitePhotoRepository {
+    fn embeddings_for_clustering(
+        &self,
+        model: &ModelName,
+    ) -> Result<Vec<(FaceId, Embedding)>, StorageError> {
+        let connection = self.lock()?;
+        let mut statement = connection
+            .prepare(
+                "SELECT face_id, vector FROM embeddings
+                  WHERE model = ?1
+                  ORDER BY face_id",
+            )
+            .map_err(|error| unavailable(&error))?;
+
+        let rows = statement
+            .query_map(params![model.as_str()], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
+            })
+            .map_err(|error| unavailable(&error))?;
+
+        let mut vectors = Vec::new();
+        for row in rows {
+            let (face, bytes) = row.map_err(|error| unavailable(&error))?;
+            // Ein Vektor, der nicht zur vereinbarten Dimension passt, würde
+            // jede Distanz verfälschen; er wird gemeldet, nicht übergangen.
+            let embedding = unpack_embedding(&bytes, model)?;
+            vectors.push((FaceId::new(u64::try_from(face).unwrap_or(0)), embedding));
+        }
+        Ok(vectors)
+    }
+
+    fn replace_clusters(
+        &self,
+        model: &ModelName,
+        method: &str,
+        clusters: &[Vec<FaceId>],
+    ) -> Result<(), StorageError> {
+        let mut connection = self.lock()?;
+        let transaction = connection
+            .transaction()
+            .map_err(|error| unavailable(&error))?;
+
+        // Alte Gruppen dieses Modells entfernen; die Mitglieder verschwinden
+        // über den Fremdschlüssel mit.
+        transaction
+            .execute(
+                "DELETE FROM clusters WHERE model = ?1",
+                params![model.as_str()],
+            )
+            .map_err(|error| unavailable(&error))?;
+
+        for faces in clusters {
+            transaction
+                .execute(
+                    "INSERT INTO clusters (model, method, created_at) VALUES (?1, ?2, ?3)",
+                    params![model.as_str(), method, now()],
+                )
+                .map_err(|error| unavailable(&error))?;
+            let cluster = transaction.last_insert_rowid();
+
+            {
+                let mut insert = transaction
+                    .prepare("INSERT INTO cluster_members (cluster_id, face_id) VALUES (?1, ?2)")
+                    .map_err(|error| unavailable(&error))?;
+                for face in faces {
+                    insert
+                        .execute(params![cluster, i64::try_from(face.get()).unwrap_or(0)])
+                        .map_err(|error| unavailable(&error))?;
+                }
+            }
+        }
+
+        transaction.commit().map_err(|error| unavailable(&error))?;
+        Ok(())
+    }
+
+    fn clusters(&self, model: &ModelName) -> Result<Vec<StoredCluster>, StorageError> {
+        let connection = self.lock()?;
+        let mut statement = connection
+            .prepare(
+                "SELECT c.id, m.face_id
+                   FROM clusters c
+                   LEFT JOIN cluster_members m ON m.cluster_id = c.id
+                  WHERE c.model = ?1
+                  ORDER BY c.id, m.face_id",
+            )
+            .map_err(|error| unavailable(&error))?;
+
+        let rows = statement
+            .query_map(params![model.as_str()], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?))
+            })
+            .map_err(|error| unavailable(&error))?;
+
+        let mut clusters: Vec<StoredCluster> = Vec::new();
+        for row in rows {
+            let (id, face) = row.map_err(|error| unavailable(&error))?;
+            let id = ClusterId::new(u64::try_from(id).unwrap_or(0));
+            if clusters.last().map(|cluster| cluster.id) != Some(id) {
+                clusters.push(StoredCluster {
+                    id,
+                    faces: Vec::new(),
+                });
+            }
+            if let Some(face) = face {
+                if let Some(cluster) = clusters.last_mut() {
+                    cluster
+                        .faces
+                        .push(FaceId::new(u64::try_from(face).unwrap_or(0)));
+                }
+            }
+        }
+        Ok(clusters)
     }
 }
