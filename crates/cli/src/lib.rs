@@ -379,6 +379,7 @@ fn cluster(config: &Config) -> Result<(), CliError> {
         config.clustering.threshold,
         settings,
     )
+    .with_hdbscan_min_faces(config.clustering.hdbscan_min_faces)
     .run()?;
     print_cluster_summary(&summary);
     Ok(())
@@ -389,6 +390,17 @@ fn print_cluster_summary(summary: &ClusterSummary) {
     println!("gruppen:     {}", summary.groups);
     println!("größte:      {}", summary.largest);
     println!("rauschen:    {}", summary.noise);
+
+    // Der Rückfall gehört sichtbar in die Ausgabe, nicht nur ins Log: Wer das
+    // Ergebnis weiterverwendet, soll wissen, womit es entstanden ist.
+    if summary.fell_back() {
+        println!(
+            "verfahren:   {} (angefordert {}, zu wenige gesichter für eine stabile hierarchie)",
+            summary.method, summary.requested
+        );
+    } else {
+        println!("verfahren:   {}", summary.method);
+    }
 }
 
 fn print_embed_summary(summary: &EmbedSummary) {
