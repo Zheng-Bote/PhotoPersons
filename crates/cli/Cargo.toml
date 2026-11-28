@@ -1,0 +1,23 @@
+[package]
+name = "photopersons-cli"
+description = "Kommandozeile von PhotoPersons"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "photopersons"
+path = "src/main.rs"
+
+[dependencies]
+photopersons-application.workspace = true
+photopersons-adapter-persistence.workspace = true
+photopersons-domain.workspace = true
+photopersons-infrastructure.workspace = true
+tracing.workspace = true
+clap.workspace = true
+
+[lints]
+workspace = true

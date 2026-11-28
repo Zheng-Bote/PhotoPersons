@@ -31,3 +31,35 @@ jobs:
       - uses: Zheng-Bote/sdd_studio@v0.11.1
         with:
           gate: pre-release
+
+  rust:
+    name: rust (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # macOS ist die primäre Zielplattform, Linux die zweite Pflichtplattform
+        # (constitution.md, Strikte Regeln 10).
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Formatierung
+        run: cargo fmt --all -- --check
+
+      - name: Build
+        run: cargo build --workspace --all-targets
+
+      # Clippy vor den Tests: eine Warnung soll den Lauf stoppen, bevor die
+      # Tests Zeit kosten.
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Tests
+        run: cargo test --workspace --all-targets
