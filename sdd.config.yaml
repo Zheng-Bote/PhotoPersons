@@ -25,22 +25,29 @@ artifacts:
   initiative: "docs/initiative.md"
 
 tests:
-  # Leer = Fallback-Liste aus dem Handbuch (SDD-022), z. B. **/*_test.go, **/*.spec.ts.
-  include: []
+  # Rust: Tests stehen als #[cfg(test)]-Modul in der Quelldatei oder unter tests/.
+  # Beide Pfade aufnehmen, sonst findet SDD-022 die AC-Referenzen nicht.
+  include:
+    - "crates/**/src/**/*.rs"
+    - "crates/**/tests/**/*.rs"
 
 thresholds:
-  # Layer des Projekts als Pfad-Globs, z. B.:
-  #   - internal/api/**
-  #   - internal/storage/**
-  layers: []
+  # Ein Glob je Schicht aus constitution.md (Architektur 1 und 2).
+  # crates/domain/tests/arch.rs prüft, dass diese Liste vollständig bleibt.
+  layers:
+    - "crates/domain/**"
+    - "crates/application/**"
+    - "crates/infrastructure/**"
+    - "crates/adapter-persistence/**"
+    - "crates/cli/**"
   # PRD und Tech Spec sind Pflicht, wenn touched_paths getroffen wird
   # ODER mindestens min_layers_touched Layer berührt werden.
   # Solange beide Listen leer sind, greift die Schwelle nie.
   feature_artifacts_required_when:
     min_layers_touched: 2
-    touched_paths: []
-    #   - openapi.yaml
-    #   - cmd/**
+    touched_paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
 
 exclude:
   - vendor/**
