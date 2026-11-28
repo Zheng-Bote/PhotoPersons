@@ -6,7 +6,7 @@
 
 use std::sync::Mutex;
 
-use photopersons_application::{ClusterService, ClusterSummary};
+use photopersons_application::ClusterService;
 use photopersons_domain::{
     ClusterId, ClusterSettings, ClusterStore, Embedding, FaceId, Method, ModelName, StorageError,
     StoredCluster,
@@ -227,7 +227,10 @@ fn empty_store_yields_empty_summary() {
     .run()
     .expect("Lauf");
 
-    assert_eq!(summary, ClusterSummary::default());
+    assert_eq!(summary.faces, 0);
+    assert_eq!(summary.groups, 0);
+    assert_eq!(summary.noise, 0);
+    assert_eq!(summary.requested, Method::Dbscan);
     assert!(store.stored.lock().expect("Sperre").is_empty());
 }
 
@@ -291,4 +294,182 @@ fn hdbscan_runs_without_threshold() {
         "hdbscan",
         "das Verfahren wird mitgespeichert"
     );
+}
+
+// clustering-fallback AC-1: Unterhalb der Mindestzahl läuft DBSCAN, obwohl
+// HDBSCAN angefordert war — und genau das steht in der Zusammenfassung.
+#[test]
+fn fallback_switches_to_dbscan_on_small_bestand() {
+    let model = model();
+    let store = two_groups();
+    let summary = ClusterService::new(
+        &store,
+        &model,
+        Method::Hdbscan,
+        0.10,
+        ClusterSettings::default(),
+    )
+    .with_hdbscan_min_faces(200)
+    .run()
+    .expect("Lauf");
+
+    assert_eq!(summary.requested, Method::Hdbscan);
+    assert_eq!(summary.method, Method::Dbscan);
+    assert!(summary.fell_back());
+    assert_eq!(summary.groups, 2, "DBSCAN findet die beiden Gruppen");
+    assert_eq!(
+        store.stored.lock().expect("Sperre")[0].0,
+        "dbscan",
+        "gespeichert wird das ausgeführte Verfahren"
+    );
+}
+
+// clustering-fallback AC-1: Ab der Mindestzahl bleibt es bei HDBSCAN.
+#[test]
+fn hdbscan_runs_above_the_minimum() {
+    let model = model();
+    // Ungleichmäßige Abstände, damit die Hierarchie Stufen hat.
+    let steps = [0.0_f32, 0.02, 0.05, 0.09, 0.14, 0.20];
+    let mut clusters = Vec::new();
+    for center in [0.0_f32, std::f32::consts::PI] {
+        clusters.push(
+            steps
+                .iter()
+                .map(|step| {
+                    let angle = center + step;
+                    vec![angle.cos(), angle.sin()]
+                })
+                .collect::<Vec<Vec<f32>>>(),
+        );
+    }
+    let store = FakeStore::with_clusters(clusters);
+
+    let summary = ClusterService::new(
+        &store,
+        &model,
+        Method::Hdbscan,
+        0.45,
+        ClusterSettings::default(),
+    )
+    .with_hdbscan_min_faces(12)
+    .run()
+    .expect("Lauf");
+
+    assert_eq!(summary.faces, 12);
+    assert_eq!(summary.requested, Method::Hdbscan);
+    assert_eq!(summary.method, Method::Hdbscan);
+    assert!(!summary.fell_back());
+    assert_eq!(store.stored.lock().expect("Sperre")[0].0, "hdbscan");
+}
+
+// clustering-fallback AC-2: Mit Mindestzahl 0 läuft HDBSCAN auch bei zwei
+// Gesichtern — der Rückfall ist dann bewusst abgeschaltet.
+#[test]
+fn zero_minimum_keeps_hdbscan() {
+    let model = model();
+    let store = two_groups();
+    let summary = ClusterService::new(
+        &store,
+        &model,
+        Method::Hdbscan,
+        0.45,
+        ClusterSettings::default(),
+    )
+    .with_hdbscan_min_faces(0)
+    .run()
+    .expect("Lauf");
+
+    assert_eq!(summary.method, Method::Hdbscan);
+    assert!(!summary.fell_back());
+}
+
+// clustering-fallback AC-4: Ein angefordertes DBSCAN wird nicht umgeleitet,
+// auch nicht bei einem Gesicht.
+#[test]
+fn requested_dbscan_is_untouched() {
+    let model = model();
+    let store = FakeStore::with_clusters(vec![vec![vec![1.0, 0.0]]]);
+    let summary = ClusterService::new(
+        &store,
+        &model,
+        Method::Dbscan,
+        0.10,
+        ClusterSettings::default(),
+    )
+    .with_hdbscan_min_faces(200)
+    .run()
+    .expect("Lauf");
+
+    assert_eq!(summary.requested, Method::Dbscan);
+    assert_eq!(summary.method, Method::Dbscan);
+    assert!(!summary.fell_back());
+}
+
+// clustering-fallback AC-3: Der Rückfall hinterlässt eine Spur im Log — mit
+// angefordertem und ausgeführtem Verfahren und der Zahl der Gesichter.
+#[test]
+fn fallback_is_logged() {
+    let model = model();
+    let store = two_groups();
+
+    let messages = capture_logs(|| {
+        ClusterService::new(
+            &store,
+            &model,
+            Method::Hdbscan,
+            0.10,
+            ClusterSettings::default(),
+        )
+        .with_hdbscan_min_faces(200)
+        .run()
+        .expect("Lauf");
+    });
+
+    assert!(
+        messages.iter().any(|line| line.contains("hdbscan")
+            && line.contains("dbscan")
+            && line.contains("zurück")),
+        "Rückfall nicht protokolliert: {messages:?}"
+    );
+}
+
+/// Fängt die Log-Ausgabe der Anwendungsschicht auf.
+fn capture_logs(body: impl FnOnce()) -> Vec<String> {
+    use std::io::Write;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone, Default)]
+    struct Buffer(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Buffer {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().expect("Sperre").extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Buffer {
+        type Writer = Self;
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    let buffer = Buffer::default();
+    let sink = buffer.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(sink)
+        .with_ansi(false)
+        .with_max_level(tracing::Level::WARN)
+        .finish();
+
+    tracing::subscriber::with_default(subscriber, body);
+
+    String::from_utf8_lossy(&buffer.0.lock().expect("Sperre").clone())
+        .lines()
+        .map(str::to_owned)
+        .collect()
 }

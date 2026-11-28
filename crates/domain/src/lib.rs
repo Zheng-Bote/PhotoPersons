@@ -16,7 +16,9 @@ pub mod photo;
 pub mod ports;
 pub mod scan;
 
-pub use cluster::{ClusterSettings, Labels, Method, cosine_distance, dbscan, hdbscan};
+pub use cluster::{
+    ClusterSettings, Labels, Method, cosine_distance, dbscan, effective_method, hdbscan,
+};
 pub use embedding::{EMBEDDING_DIMENSIONS, Embedding, ModelName};
 pub use error::{DomainError, StorageError, VisionError};
 pub use face::{FaceToEmbed, PhotoToProcess, StoredFace};

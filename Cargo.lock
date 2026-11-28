@@ -1098,6 +1098,7 @@ dependencies = [
  "photopersons-adapter-persistence",
  "photopersons-domain",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

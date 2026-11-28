@@ -107,6 +107,12 @@ impl Config {
                 "Eine Gruppe braucht mindestens zwei Gesichter.",
             ));
         }
+        if self.clustering.hdbscan_min_faces == 1 {
+            return Err(invalid(
+                "clustering.hdbscan_min_faces",
+                "Entweder 0 (kein Rückfall) oder mindestens 2.",
+            ));
+        }
 
         // Detektor: Ein Schwellwert außerhalb 0..1 findet entweder alles oder
         // nichts, eine Streuung von null erzeugt NaN-Tensoren — beides fällt
@@ -401,6 +407,13 @@ pub struct Clustering {
     pub min_points: usize,
     /// Kleinste zulässige Gruppengröße bei HDBSCAN.
     pub min_cluster_size: usize,
+    /// Unter dieser Zahl von Gesichtern fällt HDBSCAN auf DBSCAN zurück.
+    ///
+    /// Bei wenigen Punkten ist die Dichtehierarchie zu dünn, und die
+    /// Einzelverknüpfung springt über Brücken zwischen Personen. Gemessen auf
+    /// 20 echten Gesichtern: HDBSCAN erzeugte dort in jeder Einstellung falsche
+    /// Gruppen, DBSCAN keine. `0` schaltet den Rückfall ab.
+    pub hdbscan_min_faces: usize,
 }
 
 impl Default for Clustering {
@@ -410,6 +423,7 @@ impl Default for Clustering {
             threshold: 0.45,
             min_points: 3,
             min_cluster_size: 3,
+            hdbscan_min_faces: 200,
         }
     }
 }
@@ -685,6 +699,36 @@ channel_order = "ycbcr"
         assert_eq!(config.clustering.min_points, 2);
         assert_eq!(config.clustering.min_cluster_size, 4);
         let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn clustering_fallback_default_is_documented() {
+        // clustering-fallback AC-5: Die Vorgabe ist Teil des Vertrags.
+        assert_eq!(Config::default().clustering.hdbscan_min_faces, 200);
+    }
+
+    #[test]
+    fn clustering_fallback_value_is_validated() {
+        // clustering-fallback AC-5: Ein Wert von 1 ist weder ein sinnvoller
+        // Rückfall noch "aus"; er wird mit Feldnamen abgelehnt.
+        let path = temp_file("hdbscan-min-faces", "[clustering]\nhdbscan_min_faces = 1\n");
+        let error = Config::load(&path).expect_err("unbrauchbarer Wert");
+        let message = error.to_string();
+        assert!(
+            message.contains("clustering.hdbscan_min_faces"),
+            "{message}"
+        );
+        let _ = fs::remove_file(path);
+
+        // 0 und 200 sind gültig.
+        for (name, body) in [
+            ("fallback-off", "[clustering]\nhdbscan_min_faces = 0\n"),
+            ("fallback-on", "[clustering]\nhdbscan_min_faces = 200\n"),
+        ] {
+            let path = temp_file(name, body);
+            Config::load(&path).expect(name);
+            let _ = fs::remove_file(path);
+        }
     }
 
     #[test]

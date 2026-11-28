@@ -13,6 +13,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 photopersons-adapter-persistence.workspace = true
+tracing-subscriber.workspace = true
 
 [lints]
 workspace = true
