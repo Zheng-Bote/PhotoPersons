@@ -2,14 +2,21 @@
 //!
 //! Der Bestand lebt im Arbeitsspeicher. Er dient Tests und Werkzeugen, die
 //! keinen Bestand auf der Platte hinterlassen wollen; für den Betrieb ist
-//! `photopersons-adapter-sqlite` zuständig. Beide erfüllen denselben Port, und
+//! `photopersons-adapter-sqlite` zuständig. Beide erfüllen dieselben Ports, und
 //! der Kern kennt keinen von beiden.
+//!
+//! Die Datenhaltung hat bewusst dieselbe Form wie in SQLite: Bilder über ihre
+//! Prüfsumme, Fundstellen über ihren Pfad, Gesichter mit eigenen Kennungen,
+//! Vektoren je Gesicht und Modell. Wer hier etwas anders macht als dort, baut
+//! einen Test, der nichts über den Betrieb aussagt.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
 
 use photopersons_domain::{
-    ModelName, PhotoId, PhotoRepository, Sha256Digest, StorageError, StoredFace, StoredFile,
+    DetectedFace, Embedding, EmbeddingScope, EmbeddingStore, FaceId, FaceStore, FaceToEmbed,
+    ModelName, PhotoId, PhotoRepository, PhotoToProcess, Sha256Digest, StorageError, StoredFace,
+    StoredFile,
 };
 
 /// Fotobestand im Arbeitsspeicher.
@@ -20,12 +27,13 @@ pub struct InMemoryPhotoRepository {
 
 #[derive(Debug, Default)]
 struct State {
-    next_id: u64,
+    next_photo_id: u64,
+    next_face_id: u64,
     by_digest: HashMap<Sha256Digest, PhotoId>,
     sizes: HashMap<PhotoId, u64>,
     files: HashMap<String, StoredFile>,
-    /// Gesichter je Foto und Modell; ein zweiter Lauf ersetzt den Eintrag.
-    faces: Vec<(PhotoId, ModelName, Vec<StoredFace>)>,
+    faces: Vec<(FaceId, StoredFace)>,
+    embeddings: Vec<(FaceId, ModelName, Embedding)>,
 }
 
 impl InMemoryPhotoRepository {
@@ -66,6 +74,16 @@ impl InMemoryPhotoRepository {
     }
 }
 
+/// Die erste Fundstelle eines Fotos.
+fn path_of(state: &State, photo: PhotoId) -> Option<String> {
+    state
+        .files
+        .values()
+        .filter(|file| file.photo == photo)
+        .map(|file| file.path.clone())
+        .min()
+}
+
 impl PhotoRepository for InMemoryPhotoRepository {
     fn upsert_photo(
         &self,
@@ -76,8 +94,8 @@ impl PhotoRepository for InMemoryPhotoRepository {
         if let Some(id) = state.by_digest.get(digest) {
             return Ok(*id);
         }
-        state.next_id += 1;
-        let id = PhotoId::new(state.next_id);
+        state.next_photo_id += 1;
+        let id = PhotoId::new(state.next_photo_id);
         state.by_digest.insert(*digest, id);
         state.sizes.insert(id, size_bytes);
         Ok(id)
@@ -110,29 +128,20 @@ impl PhotoRepository for InMemoryPhotoRepository {
     }
 }
 
-impl photopersons_domain::FaceStore for InMemoryPhotoRepository {
-    fn photos_without_faces(
-        &self,
-        model: &photopersons_domain::ModelName,
-    ) -> Result<Vec<photopersons_domain::PhotoToProcess>, photopersons_domain::StorageError> {
+impl FaceStore for InMemoryPhotoRepository {
+    fn photos_without_faces(&self, model: &ModelName) -> Result<Vec<PhotoToProcess>, StorageError> {
         let state = self.lock()?;
-        let mut pending: Vec<photopersons_domain::PhotoToProcess> = state
+        let mut pending: Vec<PhotoToProcess> = state
             .by_digest
             .values()
             .filter(|photo| {
                 !state
                     .faces
                     .iter()
-                    .any(|(id, name, _)| id == *photo && name == model)
+                    .any(|(_, face)| face.photo == **photo && &face.model == model)
             })
             .filter_map(|photo| {
-                state
-                    .files
-                    .values()
-                    .filter(|file| file.photo == *photo)
-                    .map(|file| file.path.clone())
-                    .min()
-                    .map(|path| photopersons_domain::PhotoToProcess::new(*photo, path))
+                path_of(&state, *photo).map(|path| PhotoToProcess::new(*photo, path))
             })
             .collect();
         pending.sort_by_key(|job| job.photo);
@@ -141,58 +150,125 @@ impl photopersons_domain::FaceStore for InMemoryPhotoRepository {
 
     fn save_faces(
         &self,
-        photo: photopersons_domain::PhotoId,
-        model: &photopersons_domain::ModelName,
-        faces: &[photopersons_domain::DetectedFace],
-    ) -> Result<usize, photopersons_domain::StorageError> {
+        photo: PhotoId,
+        model: &ModelName,
+        faces: &[DetectedFace],
+    ) -> Result<usize, StorageError> {
         let mut state = self.lock()?;
-        state
+
+        // Alte Gesichter dieses Fotos und Modells entfernen — samt ihrer
+        // Vektoren, sonst zeigten die auf gelöschte Gesichter.
+        let removed: Vec<FaceId> = state
             .faces
-            .retain(|(id, name, _)| !(*id == photo && name == model));
-        state.faces.push((
-            photo,
-            model.clone(),
-            faces
-                .iter()
-                .map(|face| {
-                    photopersons_domain::StoredFace::new(
-                        photo,
-                        face.area(),
-                        face.confidence(),
-                        model.clone(),
-                    )
-                })
-                .collect(),
-        ));
+            .iter()
+            .filter(|(_, face)| face.photo == photo && &face.model == model)
+            .map(|(id, _)| *id)
+            .collect();
+        state.faces.retain(|(id, _)| !removed.contains(id));
+        state
+            .embeddings
+            .retain(|(face, _, _)| !removed.contains(face));
+
+        for detected in faces {
+            state.next_face_id += 1;
+            let id = FaceId::new(state.next_face_id);
+            let mut stored =
+                StoredFace::new(photo, detected.area(), detected.confidence(), model.clone());
+            if let Some(landmarks) = detected.landmarks() {
+                stored = stored.with_landmarks(landmarks);
+            }
+            state.faces.push((id, stored));
+        }
+
         Ok(faces.len())
     }
 
     fn faces_of(
         &self,
-        photo: photopersons_domain::PhotoId,
-        model: &photopersons_domain::ModelName,
-    ) -> Result<Vec<photopersons_domain::StoredFace>, photopersons_domain::StorageError> {
+        photo: PhotoId,
+        model: &ModelName,
+    ) -> Result<Vec<(FaceId, StoredFace)>, StorageError> {
         let state = self.lock()?;
         Ok(state
             .faces
             .iter()
-            .filter(|(id, name, _)| *id == photo && name == model)
-            .flat_map(|(_, _, faces)| faces.clone())
+            .filter(|(_, face)| face.photo == photo && &face.model == model)
+            .cloned()
             .collect())
     }
 
-    fn count_photos(&self) -> Result<u64, photopersons_domain::StorageError> {
+    fn count_photos(&self) -> Result<u64, StorageError> {
         let state = self.lock()?;
         Ok(state.by_digest.len() as u64)
     }
 
-    fn count_faces(&self) -> Result<u64, photopersons_domain::StorageError> {
+    fn count_faces(&self) -> Result<u64, StorageError> {
+        let state = self.lock()?;
+        Ok(state.faces.len() as u64)
+    }
+}
+
+impl EmbeddingStore for InMemoryPhotoRepository {
+    fn embedding_scope(&self, model: &ModelName) -> Result<EmbeddingScope, StorageError> {
+        let state = self.lock()?;
+
+        let mut pending = Vec::new();
+        let mut skipped = 0_u64;
+        let mut no_landmarks = 0_u64;
+
+        for (id, face) in &state.faces {
+            let has_embedding = state
+                .embeddings
+                .iter()
+                .any(|(known, known_model, _)| known == id && known_model == model);
+            if has_embedding {
+                skipped += 1;
+                continue;
+            }
+            let (Some(landmarks), Some(path)) = (face.landmarks, path_of(&state, face.photo))
+            else {
+                no_landmarks += 1;
+                continue;
+            };
+            pending.push(FaceToEmbed::new(
+                *id, face.photo, path, face.area, landmarks,
+            ));
+        }
+
+        Ok(EmbeddingScope {
+            pending,
+            skipped,
+            no_landmarks,
+        })
+    }
+
+    fn save_embedding(
+        &self,
+        face: FaceId,
+        model: &ModelName,
+        embedding: &Embedding,
+    ) -> Result<(), StorageError> {
+        let mut state = self.lock()?;
+        state
+            .embeddings
+            .retain(|(known, known_model, _)| !(*known == face && known_model == model));
+        state
+            .embeddings
+            .push((face, model.clone(), embedding.clone()));
+        Ok(())
+    }
+
+    fn embedding_of(
+        &self,
+        face: FaceId,
+        model: &ModelName,
+    ) -> Result<Option<Embedding>, StorageError> {
         let state = self.lock()?;
         Ok(state
-            .faces
+            .embeddings
             .iter()
-            .map(|(_, _, faces)| faces.len() as u64)
-            .sum())
+            .find(|(known, known_model, _)| *known == face && known_model == model)
+            .map(|(_, _, embedding)| embedding.clone()))
     }
 }
 

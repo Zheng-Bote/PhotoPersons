@@ -13,8 +13,9 @@ use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use photopersons_domain::{
-    DetectedFace, FaceBox, FaceStore, ModelName, PhotoId, PhotoRepository, PhotoToProcess,
-    Sha256Digest, StorageError, StoredFace, StoredFile,
+    DetectedFace, Embedding, EmbeddingScope, EmbeddingStore, FaceBox, FaceId, FaceStore,
+    FaceToEmbed, Landmarks, ModelName, PhotoId, PhotoRepository, PhotoToProcess, Sha256Digest,
+    StorageError, StoredFace, StoredFile,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -22,7 +23,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 ///
 /// 1 — Bilder und Fundstellen.
 /// 2 — erkannte Gesichter je Modell.
-pub const SCHEMA_VERSION: i64 = 2;
+/// 3 — Landmarken an den Gesichtern, Embeddings je Gesicht und Modell.
+pub const SCHEMA_VERSION: i64 = 3;
 
 /// Fotobestand in einer SQLite-Datei.
 #[derive(Debug)]
@@ -174,6 +176,34 @@ fn migrate(connection: &Connection) -> Result<(), StorageError> {
                  );
                  CREATE INDEX IF NOT EXISTS idx_faces_photo_model ON faces(photo_id, model);
                  PRAGMA user_version = 2;
+                 COMMIT;",
+            )
+            .map_err(|error| unavailable(&error))?;
+    }
+
+    if current < 3 {
+        connection
+            .execute_batch(
+                "BEGIN;
+                 ALTER TABLE faces ADD COLUMN lm1_x REAL;
+                 ALTER TABLE faces ADD COLUMN lm1_y REAL;
+                 ALTER TABLE faces ADD COLUMN lm2_x REAL;
+                 ALTER TABLE faces ADD COLUMN lm2_y REAL;
+                 ALTER TABLE faces ADD COLUMN lm3_x REAL;
+                 ALTER TABLE faces ADD COLUMN lm3_y REAL;
+                 ALTER TABLE faces ADD COLUMN lm4_x REAL;
+                 ALTER TABLE faces ADD COLUMN lm4_y REAL;
+                 ALTER TABLE faces ADD COLUMN lm5_x REAL;
+                 ALTER TABLE faces ADD COLUMN lm5_y REAL;
+                 CREATE TABLE IF NOT EXISTS embeddings (
+                     face_id    INTEGER NOT NULL REFERENCES faces(id) ON DELETE CASCADE,
+                     model      TEXT    NOT NULL,
+                     vector     BLOB    NOT NULL,
+                     created_at INTEGER NOT NULL,
+                     PRIMARY KEY (face_id, model)
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_embeddings_model ON embeddings(model);
+                 PRAGMA user_version = 3;
                  COMMIT;",
             )
             .map_err(|error| unavailable(&error))?;
@@ -349,11 +379,18 @@ impl FaceStore for SqlitePhotoRepository {
             let mut insert = transaction
                 .prepare(
                     "INSERT INTO faces
-                         (photo_id, x, y, width, height, confidence, model, created_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                         (photo_id, x, y, width, height, confidence, model, created_at,
+                          lm1_x, lm1_y, lm2_x, lm2_y, lm3_x, lm3_y, lm4_x, lm4_y, lm5_x, lm5_y)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
+                             ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
                 )
                 .map_err(|error| unavailable(&error))?;
             for face in faces {
+                // Landmarken sind optional; ohne sie bleiben die Spalten leer
+                // und das Gesicht bekommt kein Embedding (AC-1, AC-7).
+                let points = face.landmarks().map(Landmarks::to_flat);
+                let at =
+                    |index: usize| -> Option<f64> { points.map(|values| f64::from(values[index])) };
                 insert
                     .execute(params![
                         i64::try_from(photo.get()).unwrap_or(0),
@@ -363,7 +400,17 @@ impl FaceStore for SqlitePhotoRepository {
                         i64::from(face.area().height()),
                         f64::from(face.confidence()),
                         model.as_str(),
-                        now()
+                        now(),
+                        at(0),
+                        at(1),
+                        at(2),
+                        at(3),
+                        at(4),
+                        at(5),
+                        at(6),
+                        at(7),
+                        at(8),
+                        at(9)
                     ])
                     .map_err(|error| unavailable(&error))?;
             }
@@ -373,11 +420,17 @@ impl FaceStore for SqlitePhotoRepository {
         Ok(faces.len())
     }
 
-    fn faces_of(&self, photo: PhotoId, model: &ModelName) -> Result<Vec<StoredFace>, StorageError> {
+    fn faces_of(
+        &self,
+        photo: PhotoId,
+        model: &ModelName,
+    ) -> Result<Vec<(FaceId, StoredFace)>, StorageError> {
         let connection = self.lock()?;
         let mut statement = connection
             .prepare(
-                "SELECT x, y, width, height, confidence FROM faces
+                "SELECT id, x, y, width, height, confidence,
+                        lm1_x, lm1_y, lm2_x, lm2_y, lm3_x, lm3_y, lm4_x, lm4_y, lm5_x, lm5_y
+                   FROM faces
                   WHERE photo_id = ?1 AND model = ?2
                   ORDER BY id",
             )
@@ -387,32 +440,45 @@ impl FaceStore for SqlitePhotoRepository {
             .query_map(
                 params![i64::try_from(photo.get()).unwrap_or(0), model.as_str()],
                 |row| {
-                    Ok((
-                        row.get::<_, i64>(0)?,
-                        row.get::<_, i64>(1)?,
-                        row.get::<_, i64>(2)?,
-                        row.get::<_, i64>(3)?,
-                        row.get::<_, f64>(4)?,
-                    ))
+                    let mut values = Vec::with_capacity(16);
+                    values.push(row.get::<_, i64>(0)?);
+                    for index in 1..6 {
+                        values.push(row.get::<_, i64>(index)?);
+                    }
+                    let mut flat = Vec::with_capacity(10);
+                    for index in 6..16 {
+                        flat.push(row.get::<_, Option<f64>>(index)?);
+                    }
+                    Ok((values, flat))
                 },
             )
             .map_err(|error| unavailable(&error))?;
 
         let mut faces = Vec::new();
         for row in rows {
-            let (x, y, width, height, confidence) = row.map_err(|error| unavailable(&error))?;
+            let (values, flat) = row.map_err(|error| unavailable(&error))?;
             let area = FaceBox::new(
-                u32::try_from(x).unwrap_or(0),
-                u32::try_from(y).unwrap_or(0),
-                u32::try_from(width).unwrap_or(0),
-                u32::try_from(height).unwrap_or(0),
+                u32::try_from(values[1]).unwrap_or(0),
+                u32::try_from(values[2]).unwrap_or(0),
+                u32::try_from(values[3]).unwrap_or(0),
+                u32::try_from(values[4]).unwrap_or(0),
             )
             .map_err(|error| StorageError::Unavailable(error.to_string()))?;
-            // Die Zuversicht stammt aus einem f32 und wurde nur für SQLite
-            // nach f64 gewandelt; zurück ist sie wieder f32.
-            #[allow(clippy::cast_possible_truncation)]
-            let confidence = confidence as f32;
-            faces.push(StoredFace::new(photo, area, confidence, model.clone()));
+            // Die Zuversicht wurde als f64 gespeichert; sie stammt aus einem
+            // f32 und kehrt dahin zurück.
+            #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+            let confidence = values[5] as f32;
+            let mut stored = StoredFace::new(photo, area, confidence, model.clone());
+            if flat.iter().all(Option::is_some) {
+                // Landmarken wurden als f64 gespeichert; sie stammen aus einem
+                // f32 und kehren dahin zurück.
+                #[allow(clippy::cast_possible_truncation)]
+                let points: Vec<f32> = flat.iter().flatten().map(|value| *value as f32).collect();
+                if let Ok(Some(landmarks)) = Landmarks::from_flat(&points) {
+                    stored = stored.with_landmarks(landmarks);
+                }
+            }
+            faces.push((FaceId::new(u64::try_from(values[0]).unwrap_or(0)), stored));
         }
         Ok(faces)
     }
@@ -423,5 +489,181 @@ impl FaceStore for SqlitePhotoRepository {
 
     fn count_faces(&self) -> Result<u64, StorageError> {
         self.rows("SELECT COUNT(*) FROM faces")
+    }
+}
+
+/// Packt einen Vektor als Bytes: 512 Werte, je vier Byte, kleinste zuerst.
+///
+/// Ein BLOB statt 512 Spalten: Die Zahl der Dimensionen gehört zum Modell, nicht
+/// zum Schema — ein anderes Modell mit anderer Dimension soll keine Migration
+/// erzwingen.
+fn pack_embedding(embedding: &Embedding) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(embedding.values().len() * 4);
+    for value in embedding.values() {
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+    bytes
+}
+
+fn unpack_embedding(bytes: &[u8], model: &ModelName) -> Result<Embedding, StorageError> {
+    if bytes.len() % 4 != 0 {
+        return Err(StorageError::Unavailable(
+            "Der gespeicherte Vektor hat keine gültige Länge.".to_owned(),
+        ));
+    }
+    let values = bytes
+        .chunks_exact(4)
+        .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+        .collect::<Vec<f32>>();
+    Embedding::new(values, model.clone())
+        .map_err(|error| StorageError::Unavailable(error.to_string()))
+}
+
+impl EmbeddingStore for SqlitePhotoRepository {
+    fn embedding_scope(&self, model: &ModelName) -> Result<EmbeddingScope, StorageError> {
+        let connection = self.lock()?;
+
+        // Ein Gesicht braucht eine lesbare Fundstelle: Ohne Pfad gibt es kein
+        // Bild und damit keinen Ausschnitt.
+        let mut statement = connection
+            .prepare(
+                "SELECT f.id, f.photo_id,
+                        (SELECT pf.path FROM photo_files pf
+                          WHERE pf.photo_id = f.photo_id
+                          ORDER BY pf.path LIMIT 1),
+                        f.x, f.y, f.width, f.height,
+                        f.lm1_x, f.lm1_y, f.lm2_x, f.lm2_y, f.lm3_x, f.lm3_y,
+                        f.lm4_x, f.lm4_y, f.lm5_x, f.lm5_y
+                   FROM faces f
+                  WHERE f.lm1_x IS NOT NULL
+                    AND NOT EXISTS (
+                        SELECT 1 FROM embeddings e
+                         WHERE e.face_id = f.id AND e.model = ?1
+                    )
+                  ORDER BY f.id",
+            )
+            .map_err(|error| unavailable(&error))?;
+
+        let rows = statement
+            .query_map(params![model.as_str()], |row| {
+                let id = row.get::<_, i64>(0)?;
+                let photo = row.get::<_, i64>(1)?;
+                let path = row.get::<_, Option<String>>(2)?;
+                let x = row.get::<_, i64>(3)?;
+                let y = row.get::<_, i64>(4)?;
+                let width = row.get::<_, i64>(5)?;
+                let height = row.get::<_, i64>(6)?;
+                let mut flat = Vec::with_capacity(10);
+                for index in 7..17 {
+                    flat.push(row.get::<_, Option<f64>>(index)?);
+                }
+                Ok((id, photo, path, x, y, width, height, flat))
+            })
+            .map_err(|error| unavailable(&error))?;
+
+        let mut pending = Vec::new();
+        for row in rows {
+            let (id, photo, path, x, y, width, height, flat) =
+                row.map_err(|error| unavailable(&error))?;
+            let Some(path) = path else {
+                // Ohne Fundstelle ist das Gesicht nicht erreichbar; es zählt
+                // wie ein Gesicht ohne Landmarken, weil es nicht bearbeitet
+                // werden kann.
+                continue;
+            };
+            // Landmarken wurden als f64 gespeichert; sie stammen aus einem
+            // f32 und kehren dahin zurück.
+            #[allow(clippy::cast_possible_truncation)]
+            let points: Vec<f32> = flat.iter().flatten().map(|value| *value as f32).collect();
+            let Ok(Some(landmarks)) = Landmarks::from_flat(&points) else {
+                continue;
+            };
+            let area = FaceBox::new(
+                u32::try_from(x).unwrap_or(0),
+                u32::try_from(y).unwrap_or(0),
+                u32::try_from(width).unwrap_or(0),
+                u32::try_from(height).unwrap_or(0),
+            )
+            .map_err(|error| StorageError::Unavailable(error.to_string()))?;
+            pending.push(FaceToEmbed::new(
+                FaceId::new(u64::try_from(id).unwrap_or(0)),
+                PhotoId::new(u64::try_from(photo).unwrap_or(0)),
+                path,
+                area,
+                landmarks,
+            ));
+        }
+
+        let skipped: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM embeddings WHERE model = ?1",
+                params![model.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(|error| unavailable(&error))?;
+        let no_landmarks: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM faces
+                  WHERE lm1_x IS NULL
+                    AND NOT EXISTS (
+                        SELECT 1 FROM embeddings e
+                         WHERE e.face_id = faces.id AND e.model = ?1
+                    )",
+                params![model.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(|error| unavailable(&error))?;
+
+        Ok(EmbeddingScope {
+            pending,
+            skipped: u64::try_from(skipped).unwrap_or(0),
+            no_landmarks: u64::try_from(no_landmarks).unwrap_or(0),
+        })
+    }
+
+    fn save_embedding(
+        &self,
+        face: FaceId,
+        model: &ModelName,
+        embedding: &Embedding,
+    ) -> Result<(), StorageError> {
+        let connection = self.lock()?;
+        connection
+            .execute(
+                "INSERT INTO embeddings (face_id, model, vector, created_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(face_id, model) DO UPDATE SET
+                     vector     = excluded.vector,
+                     created_at = excluded.created_at",
+                params![
+                    i64::try_from(face.get()).unwrap_or(0),
+                    model.as_str(),
+                    pack_embedding(embedding),
+                    now()
+                ],
+            )
+            .map_err(|error| unavailable(&error))?;
+        Ok(())
+    }
+
+    fn embedding_of(
+        &self,
+        face: FaceId,
+        model: &ModelName,
+    ) -> Result<Option<Embedding>, StorageError> {
+        let connection = self.lock()?;
+        let stored: Option<Vec<u8>> = connection
+            .query_row(
+                "SELECT vector FROM embeddings WHERE face_id = ?1 AND model = ?2",
+                params![i64::try_from(face.get()).unwrap_or(0), model.as_str()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| unavailable(&error))?;
+
+        match stored {
+            Some(bytes) => unpack_embedding(&bytes, model).map(Some),
+            None => Ok(None),
+        }
     }
 }

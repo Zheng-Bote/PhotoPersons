@@ -6,11 +6,13 @@
 //! Außenwelt.
 
 pub mod detect;
+pub mod embed;
 pub mod scan;
 
 use std::sync::Arc;
 
 pub use detect::{DetectError, DetectService, DetectSummary};
+pub use embed::{EmbedError, EmbedService, EmbedSummary};
 use photopersons_domain::{FaceDetector, FaceEmbedder, PhotoRepository, StorageError};
 pub use scan::{ScanService, ScanSummary};
 

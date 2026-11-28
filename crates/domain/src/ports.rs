@@ -8,9 +8,9 @@
 
 use crate::embedding::{Embedding, ModelName};
 use crate::error::{StorageError, VisionError};
-use crate::face::{PhotoToProcess, StoredFace};
-use crate::geometry::FaceBox;
-use crate::ids::PhotoId;
+use crate::face::{FaceToEmbed, PhotoToProcess, StoredFace};
+use crate::geometry::{FaceBox, Landmarks};
+use crate::ids::{FaceId, PhotoId};
 use crate::photo::Sha256Digest;
 use crate::scan::{ScanError, SourceFile, StoredFile};
 
@@ -207,13 +207,34 @@ impl<'a> ImageRef<'a> {
 pub struct DetectedFace {
     area: FaceBox,
     confidence: f32,
+    landmarks: Option<Landmarks>,
 }
 
 impl DetectedFace {
-    /// Legt ein Detektionsergebnis an.
+    /// Legt ein Detektionsergebnis ohne Landmarken an.
+    ///
+    /// Ohne Landmarken lässt sich das Gesicht nicht ausrichten; ein Embedding
+    /// entsteht daraus nicht (`face-embedding`, AC-7).
     #[must_use]
     pub const fn new(area: FaceBox, confidence: f32) -> Self {
-        Self { area, confidence }
+        Self {
+            area,
+            confidence,
+            landmarks: None,
+        }
+    }
+
+    /// Ergänzt die fünf Landmarken.
+    #[must_use]
+    pub const fn with_landmarks(mut self, landmarks: Landmarks) -> Self {
+        self.landmarks = Some(landmarks);
+        self
+    }
+
+    /// Die fünf Landmarken, falls der Detektor sie geliefert hat.
+    #[must_use]
+    pub const fn landmarks(&self) -> Option<Landmarks> {
+        self.landmarks
     }
 
     /// Lage und Größe im Bild.
@@ -286,12 +307,16 @@ pub trait FaceStore: Send + Sync {
         faces: &[DetectedFace],
     ) -> Result<usize, StorageError>;
 
-    /// Alle Gesichter eines Fotos für ein Modell.
+    /// Alle Gesichter eines Fotos für ein Modell, mit Kennung.
     ///
     /// # Errors
     ///
     /// Liefert [`StorageError::Unavailable`], wenn der Speicher nicht erreichbar ist.
-    fn faces_of(&self, photo: PhotoId, model: &ModelName) -> Result<Vec<StoredFace>, StorageError>;
+    fn faces_of(
+        &self,
+        photo: PhotoId,
+        model: &ModelName,
+    ) -> Result<Vec<(FaceId, StoredFace)>, StorageError>;
 
     /// Anzahl der Fotos im Bestand.
     ///
@@ -320,6 +345,69 @@ pub trait ImageLoader: Send + Sync {
     ///
     /// Liefert [`ScanError::Unreadable`], wenn die Datei nicht lesbar ist.
     fn load(&self, path: &str) -> Result<Vec<u8>, ScanError>;
+}
+
+/// Ablage von Gesichts-Embeddings.
+///
+/// Vektoren sind Ergebnisse eines Modells und nur untereinander vergleichbar,
+/// wenn dasselbe Modell sie erzeugt hat. Der Vertrag ist deshalb modellbezogen,
+/// wie bei [`FaceStore`].
+pub trait EmbeddingStore: Send + Sync {
+    /// Was für dieses Modell noch zu tun ist — und was nicht geht.
+    ///
+    /// Die drei Zahlen sind erschöpfend: `pending + skipped + no_landmarks`
+    /// ergibt alle Gesichter im Bestand. Damit kann eine Zusammenfassung nichts
+    /// verschweigen.
+    ///
+    /// # Errors
+    ///
+    /// Liefert [`StorageError::Unavailable`], wenn der Speicher nicht erreichbar ist.
+    fn embedding_scope(&self, model: &ModelName) -> Result<EmbeddingScope, StorageError>;
+
+    /// Speichert den Vektor eines Gesichts.
+    ///
+    /// Ersetzt einen vorhandenen Vektor desselben Modells, damit ein zweiter
+    /// Lauf keine Duplikate erzeugt.
+    ///
+    /// # Errors
+    ///
+    /// Liefert [`StorageError::Unavailable`], wenn der Speicher nicht erreichbar ist.
+    fn save_embedding(
+        &self,
+        face: FaceId,
+        model: &ModelName,
+        embedding: &Embedding,
+    ) -> Result<(), StorageError>;
+
+    /// Der Vektor eines Gesichts, falls vorhanden.
+    ///
+    /// # Errors
+    ///
+    /// Liefert [`StorageError::Unavailable`], wenn der Speicher nicht erreichbar ist.
+    fn embedding_of(
+        &self,
+        face: FaceId,
+        model: &ModelName,
+    ) -> Result<Option<Embedding>, StorageError>;
+}
+
+/// Der Arbeitsvorrat eines Embedding-Laufs.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct EmbeddingScope {
+    /// Gesichter mit Landmarken, die noch keinen Vektor für dieses Modell haben.
+    pub pending: Vec<FaceToEmbed>,
+    /// Gesichter, die für dieses Modell bereits einen Vektor haben.
+    pub skipped: u64,
+    /// Gesichter ohne Landmarken; sie lassen sich nicht ausrichten.
+    pub no_landmarks: u64,
+}
+
+impl EmbeddingScope {
+    /// Alle Gesichter im Bestand.
+    #[must_use]
+    pub fn total(&self) -> u64 {
+        u64::try_from(self.pending.len()).unwrap_or(u64::MAX) + self.skipped + self.no_landmarks
+    }
 }
 
 #[cfg(test)]

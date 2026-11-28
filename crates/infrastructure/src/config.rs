@@ -27,6 +27,8 @@ pub struct Config {
     pub clustering: Clustering,
     /// Einstellungen des Gesichtsdetektors.
     pub detector: Detector,
+    /// Einstellungen des Embedding-Modells.
+    pub embedding: Embedding,
 }
 
 impl Config {
@@ -84,6 +86,60 @@ impl Config {
             return Err(invalid(
                 "clustering.threshold",
                 "Der Schwellwert muss zwischen 0.0 und 2.0 liegen.",
+            ));
+        }
+
+        // Detektor: Ein Schwellwert außerhalb 0..1 findet entweder alles oder
+        // nichts, eine Streuung von null erzeugt NaN-Tensoren — beides fällt
+        // sonst erst im Betrieb auf.
+        if self.detector.size == 0 {
+            return Err(invalid(
+                "detector.size",
+                "Die Modellgröße muss größer als null sein.",
+            ));
+        }
+        if self.detector.std.contains(&0.0) {
+            return Err(invalid(
+                "detector.std",
+                "Die Streuung darf nicht null sein.",
+            ));
+        }
+        if self.detector.mean.iter().any(|value| !value.is_finite()) {
+            return Err(invalid(
+                "detector.mean",
+                "Der Mittelwert muss endlich sein.",
+            ));
+        }
+        if !(0.0..=1.0).contains(&self.detector.score_threshold) {
+            return Err(invalid(
+                "detector.score_threshold",
+                "Der Schwellwert muss zwischen 0.0 und 1.0 liegen.",
+            ));
+        }
+        if !(0.0..=1.0).contains(&self.detector.nms_iou) {
+            return Err(invalid(
+                "detector.nms_iou",
+                "Die Überlappung muss zwischen 0.0 und 1.0 liegen.",
+            ));
+        }
+
+        // Embedding-Modell: dieselben Überlegungen.
+        if self.embedding.size == 0 {
+            return Err(invalid(
+                "embedding.size",
+                "Die Modellgröße muss größer als null sein.",
+            ));
+        }
+        if self.embedding.std.contains(&0.0) {
+            return Err(invalid(
+                "embedding.std",
+                "Die Streuung darf nicht null sein.",
+            ));
+        }
+        if self.embedding.dimensions == 0 {
+            return Err(invalid(
+                "embedding.dimensions",
+                "Die Dimension muss größer als null sein.",
             ));
         }
         Ok(())
@@ -220,6 +276,36 @@ impl Default for Detector {
             variance: [0.1, 0.2],
             confidence: Confidence::Softmax,
             channel_order: Channel::Bgr,
+        }
+    }
+}
+
+/// Einstellungen des Embedding-Modells.
+///
+/// Die Vorlage (112×112, ausgerichtet an fünf Landmarken) ist Teil des Modells,
+/// nicht des Codes: Ein anderes Embedding-Netz kann eine andere Größe und andere
+/// Normalisierung erwarten (`constitution.md`, Architektur 3 und 4).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Embedding {
+    /// Kantenlänge des ausgerichteten Ausschnitts.
+    pub size: u32,
+    /// Mittelwert je Farbkanal vor der Normalisierung.
+    pub mean: [f32; 3],
+    /// Streuung je Farbkanal vor der Normalisierung.
+    pub std: [f32; 3],
+    /// Erwartete Dimension des Vektors.
+    pub dimensions: usize,
+}
+
+impl Default for Embedding {
+    fn default() -> Self {
+        Self {
+            size: 112,
+            // ArcFace-Referenz: (pixel − 127.5) / 127.5.
+            mean: [127.5, 127.5, 127.5],
+            std: [127.5, 127.5, 127.5],
+            dimensions: 512,
         }
     }
 }
@@ -520,6 +606,64 @@ channel_order = "ycbcr"
         let message = error.to_string();
         assert!(message.contains("detector-channel"), "{message}");
         assert!(message.contains("channel_order"), "{message}");
+        let _ = fs::remove_file(path);
+    }
+
+    // detector-accuracy AC-3 / face-embedding AC-4: Werte außerhalb ihres
+    // Bereichs werden abgelehnt, mit Feldnamen. Ohne diese Prüfung findet ein
+    // Schwellwert von 1.5 entweder alles oder nichts, und eine Streuung von
+    // null erzeugt NaN-Tensoren — beides fällt erst im Betrieb auf.
+    #[test]
+    fn detector_values_are_validated() {
+        for (name, body, field) in [
+            (
+                "detector-score",
+                "[detector]\nscore_threshold = 1.5\n",
+                "detector.score_threshold",
+            ),
+            (
+                "detector-iou",
+                "[detector]\nnms_iou = -0.2\n",
+                "detector.nms_iou",
+            ),
+            ("detector-size", "[detector]\nsize = 0\n", "detector.size"),
+            (
+                "detector-std",
+                "[detector]\nstd = [1.0, 0.0, 1.0]\n",
+                "detector.std",
+            ),
+        ] {
+            let path = temp_file(name, body);
+            let error = Config::load(&path).expect_err(name);
+            let message = error.to_string();
+            assert!(message.contains(field), "{name}: {message}");
+            let _ = fs::remove_file(path);
+        }
+    }
+
+    // face-embedding AC-4: Die Voreinstellung des Embedding-Modells ist die
+    // ArcFace-Vorlage; Streuung null wäre eine stille Division durch null.
+    #[test]
+    fn embedding_defaults_match_arcface() {
+        let config = Config::default();
+        assert_eq!(config.embedding.size, 112);
+        assert_eq!(config.embedding.mean, [127.5, 127.5, 127.5]);
+        assert_eq!(config.embedding.std, [127.5, 127.5, 127.5]);
+        assert_eq!(config.embedding.dimensions, 512);
+    }
+
+    #[test]
+    fn zero_embedding_std_is_rejected() {
+        let path = temp_file(
+            "embedding-std",
+            r"
+[embedding]
+std = [127.5, 0.0, 127.5]
+",
+        );
+        let error = Config::load(&path).expect_err("Streuung null");
+        let message = error.to_string();
+        assert!(message.contains("embedding.std"), "{message}");
         let _ = fs::remove_file(path);
     }
 

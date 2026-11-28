@@ -29,6 +29,10 @@ pub enum DomainError {
     EmptyModelName,
     /// Ein Prüfsummenwert war kein hexadezimaler SHA-256.
     InvalidDigest(String),
+    /// Landmarken enthielten einen Wert, der nicht endlich ist.
+    InvalidLandmarks,
+    /// Ein Embedding ließ sich nicht auf Länge eins skalieren.
+    EmptyEmbedding,
 }
 
 impl fmt::Display for DomainError {
@@ -53,6 +57,16 @@ impl fmt::Display for DomainError {
             Self::InvalidDigest(value) => {
                 write!(f, "Kein hexadezimaler SHA-256-Wert: {value}")
             }
+            Self::InvalidLandmarks => {
+                write!(
+                    f,
+                    "Die Landmarken enthalten einen Wert, der nicht endlich ist."
+                )
+            }
+            Self::EmptyEmbedding => write!(
+                f,
+                "Das Embedding lässt sich nicht auf Länge eins skalieren."
+            ),
         }
     }
 }

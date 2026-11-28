@@ -70,6 +70,7 @@ impl Default for DetectorSettings {
 /// Namen der beiden Ausgaben, die RetinaFace-Modelle üblicherweise tragen.
 const LOCATION_OUTPUTS: [&str; 2] = ["loc", "bbox"];
 const CONFIDENCE_OUTPUTS: [&str; 2] = ["conf", "score"];
+const LANDMARK_OUTPUTS: [&str; 2] = ["landms", "landmarks"];
 
 /// Ein RetinaFace-Detektor auf ONNX Runtime.
 pub struct OnnxDetector {
@@ -114,7 +115,7 @@ impl OnnxDetector {
         let environment = shared_environment()?;
         let mut builder = Session::builder(environment)
             .map_err(|error| VisionError::ModelUnavailable(format!("{}: {error}", path.display())))?
-            .with_execution_providers(providers(selected))
+            .with_execution_providers(backend::providers(selected))
             .map_err(|error| {
                 VisionError::ModelUnavailable(format!("Backend `{selected}`: {error}"))
             })?;
@@ -201,6 +202,11 @@ impl OnnxDetector {
 
         let (locations, location_shape) = extract(&outputs, &LOCATION_OUTPUTS)?;
         let (confidences, confidence_shape) = extract(&outputs, &CONFIDENCE_OUTPUTS)?;
+        // Landmarken sind optional: Ein Modell ohne sie ist weiter nutzbar,
+        // dann entstehen allerdings keine Embeddings (face-embedding, AC-7).
+        let landmarks = extract(&outputs, &LANDMARK_OUTPUTS)
+            .ok()
+            .map(|(values, _)| values);
         drop(outputs);
         drop(session);
 
@@ -222,6 +228,7 @@ impl OnnxDetector {
             self.settings.anchors.variance,
             self.settings.score_threshold,
             self.settings.confidence,
+            landmarks.as_deref(),
         )
         .map_err(VisionError::Inference)?;
 
@@ -243,6 +250,10 @@ impl FaceDetector for OnnxDetector {
 }
 
 /// Rechnet die gefundenen Boxen ins Bild und verwirft, was keinen Bereich hat.
+///
+/// Die Landmarken werden mit derselben Umrechnung wie die Box ins Bild
+/// zurückgerechnet. Ohne sie bleibt das Gesicht ohne Landmarken; es wird dann
+/// gespeichert, aber nicht eingebettet.
 fn to_faces(
     detections: Vec<Detection>,
     image: &DecodedImage,
@@ -252,7 +263,16 @@ fn to_faces(
     for detection in detections {
         let area: ModelBox = detection.area;
         match letterbox.to_image(area, image.width(), image.height()) {
-            Ok(area) => faces.push(DetectedFace::new(area, detection.confidence)),
+            Ok(area) => {
+                let mut face = DetectedFace::new(area, detection.confidence);
+                if let Some(points) = detection.landmarks {
+                    let mapped = points.map(|point| {
+                        letterbox.point_to_image(point, image.width(), image.height())
+                    });
+                    face = face.with_landmarks(photopersons_domain::Landmarks::new(mapped));
+                }
+                faces.push(face);
+            }
             Err(reason) => debug!(reason = %reason, "box verworfen"),
         }
     }
@@ -277,38 +297,9 @@ fn extract(
     Err(VisionError::Inference(last_error))
 }
 
-/// Die Ausführungsorte, die für dieses Backend angemeldet werden.
-///
-/// Der genannte Ort steht vorn; CPU folgt als Rückfall, damit ein Modell mit
-/// nicht unterstützten Operatoren nicht komplett scheitert.
-fn providers(selected: Selected) -> Vec<ort::ep::ExecutionProviderDispatch> {
-    let mut providers: Vec<ort::ep::ExecutionProviderDispatch> = Vec::new();
-    match selected {
-        Selected::Cpu => {}
-        Selected::CoreMl => {
-            #[cfg(feature = "coreml")]
-            providers.push(ort::ep::CoreML::default().build());
-        }
-        Selected::Cuda => {
-            #[cfg(feature = "cuda")]
-            providers.push(ort::ep::CUDA::default().build());
-        }
-        Selected::Rocm => {
-            #[cfg(feature = "rocm")]
-            providers.push(ort::ep::ROCm::default().build());
-        }
-        Selected::OpenVino => {
-            #[cfg(feature = "openvino")]
-            providers.push(ort::ep::OpenVINO::default().build());
-        }
-    }
-    providers.push(ort::ep::CPU::default().build());
-    providers
-}
-
 /// Die Umgebung wird einmal je Prozess aufgebaut; ONNX Runtime erlaubt nicht
 /// mehrere.
-fn shared_environment() -> Result<&'static Environment, VisionError> {
+pub(crate) fn shared_environment() -> Result<&'static Environment, VisionError> {
     use std::sync::OnceLock;
     static ENVIRONMENT: OnceLock<Environment> = OnceLock::new();
 

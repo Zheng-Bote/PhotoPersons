@@ -14,12 +14,13 @@ use photopersons_adapter_persistence::InMemoryPhotoRepository;
 use photopersons_adapter_scan::FsPhotoSource;
 use photopersons_adapter_sqlite::SqlitePhotoRepository;
 use photopersons_adapter_vision::{
-    ChannelOrder, ConfidenceMode, DetectorSettings, OnnxDetector, Requested,
+    ArcFaceEmbedder, ChannelOrder, ConfidenceMode, DetectorSettings, EmbedderSettings,
+    OnnxDetector, Requested,
 };
 use photopersons_application::{
-    Application, DetectService, DetectSummary, ScanService, ScanSummary,
+    Application, DetectService, DetectSummary, EmbedService, EmbedSummary, ScanService, ScanSummary,
 };
-use photopersons_domain::{FaceDetector, ScanError, StorageError, VisionError};
+use photopersons_domain::{FaceDetector, FaceEmbedder, ScanError, StorageError, VisionError};
 use photopersons_infrastructure::{Channel, Confidence, Config, ConfigError, LogError, LogFormat};
 
 /// Gesichtserkennung für große Fotobestände — vollständig lokal.
@@ -64,6 +65,8 @@ pub enum Command {
     },
     /// Sucht Gesichter in allen Fotos, die noch nicht untersucht wurden.
     Detect,
+    /// Berechnet Embeddings für alle Gesichter, die noch keinen Vektor haben.
+    Embed,
 }
 
 /// Ausgabeformat des Logs auf der Kommandozeile.
@@ -108,6 +111,8 @@ pub enum CliError {
     Path(String),
     /// Das Erkennen ist gescheitert.
     Detect(photopersons_application::DetectError),
+    /// Das Berechnen der Embeddings ist gescheitert.
+    Embed(photopersons_application::EmbedError),
     /// Das Modell ließ sich nicht laden.
     Vision(VisionError),
 }
@@ -121,6 +126,7 @@ impl std::fmt::Display for CliError {
             Self::Scan(error) => write!(f, "Der Scan ist gescheitert: {error}"),
             Self::Path(path) => write!(f, "Der Pfad ist nicht darstellbar: {path}"),
             Self::Detect(error) => write!(f, "{error}"),
+            Self::Embed(error) => write!(f, "{error}"),
             Self::Vision(error) => write!(f, "Die Erkennung ist nicht möglich: {error}"),
         }
     }
@@ -149,6 +155,12 @@ impl From<StorageError> for CliError {
 impl From<photopersons_application::DetectError> for CliError {
     fn from(value: photopersons_application::DetectError) -> Self {
         Self::Detect(value)
+    }
+}
+
+impl From<photopersons_application::EmbedError> for CliError {
+    fn from(value: photopersons_application::EmbedError) -> Self {
+        Self::Embed(value)
     }
 }
 
@@ -202,6 +214,7 @@ pub fn execute(cli: &Cli) -> Result<(), CliError> {
         }
         Some(Command::Scan { paths }) => scan(&config, paths),
         Some(Command::Detect) => detect(&config),
+        Some(Command::Embed) => embed(&config),
     }
 }
 
@@ -298,6 +311,36 @@ fn detector_settings(config: &Config) -> Result<DetectorSettings, CliError> {
             variance: config.detector.variance,
         },
     })
+}
+
+/// Berechnet Embeddings für alle Gesichter ohne Vektor.
+fn embed(config: &Config) -> Result<(), CliError> {
+    let settings = EmbedderSettings {
+        size: config.embedding.size,
+        mean: config.embedding.mean,
+        std: config.embedding.std,
+        dimensions: config.embedding.dimensions,
+        backend: Requested::parse(&config.inference.backend.to_string())?,
+    };
+    let embedder = ArcFaceEmbedder::load(&config.models.embedding, settings)?;
+    tracing::info!(
+        model = embedder.model_name().as_str(),
+        backend = %embedder.backend(),
+        "embedding-modell bereit"
+    );
+
+    let repository = SqlitePhotoRepository::open(&config.database.path)?;
+    let loader = FsPhotoSource::new();
+    let summary = EmbedService::new(&embedder, &repository, &loader).run()?;
+    print_embed_summary(&summary);
+    Ok(())
+}
+
+fn print_embed_summary(summary: &EmbedSummary) {
+    println!("berechnet:        {}", summary.stored);
+    println!("übersprungen:     {}", summary.skipped);
+    println!("ohne landmarken:  {}", summary.no_landmarks);
+    println!("fehlgeschlagen:   {}", summary.failed);
 }
 
 fn print_detect_summary(summary: &DetectSummary) {

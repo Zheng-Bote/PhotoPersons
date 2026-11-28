@@ -69,10 +69,47 @@ impl Embedding {
         Ok(Self { values, model })
     }
 
+    /// Legt ein Embedding an und skaliert es auf Länge 1.
+    ///
+    /// Gesichts-Embeddings werden über den Winkel verglichen, nicht über den
+    /// Abstand. Ein Vektor mit beliebiger Länge wäre dafür unbrauchbar — und
+    /// zwar unauffällig, weil die Zahlen plausibel bleiben.
+    ///
+    /// # Errors
+    ///
+    /// Liefert dieselben Varianten wie [`Embedding::new`]; zusätzlich
+    /// [`DomainError::EmptyEmbedding`], wenn die Länge des Vektors null ist und
+    /// sich deshalb nicht auf eins skalieren lässt.
+    pub fn normalized(values: Vec<f32>, model: ModelName) -> Result<Self, DomainError> {
+        let mut embedding = Self::new(values, model)?;
+        let mut norm_squared = 0.0_f32;
+        for value in &embedding.values {
+            norm_squared += value * value;
+        }
+        let norm = norm_squared.sqrt();
+        if !norm.is_finite() || norm <= f32::EPSILON {
+            return Err(DomainError::EmptyEmbedding);
+        }
+        for value in &mut embedding.values {
+            *value /= norm;
+        }
+        Ok(embedding)
+    }
+
     /// Die Vektorwerte.
     #[must_use]
     pub fn values(&self) -> &[f32] {
         &self.values
+    }
+
+    /// Die Länge des Vektors.
+    #[must_use]
+    pub fn length(&self) -> f32 {
+        self.values
+            .iter()
+            .map(|value| value * value)
+            .sum::<f32>()
+            .sqrt()
     }
 
     /// Das Modell, das diesen Vektor erzeugt hat.
@@ -128,5 +165,54 @@ mod tests {
     #[test]
     fn empty_model_name_is_rejected() {
         assert_eq!(ModelName::new("   "), Err(DomainError::EmptyModelName));
+    }
+
+    // face-embedding AC-4: Ein Vektor wird auf Länge eins skaliert; die Richtung
+    // bleibt erhalten, weil nur gestreckt wird.
+    #[test]
+    fn normalized_vector_has_unit_length() {
+        let mut values = vec![0.0_f32; EMBEDDING_DIMENSIONS];
+        values[0] = 3.0;
+        values[1] = 4.0;
+
+        let embedding = Embedding::normalized(values, model()).expect("normalisiert");
+        assert!(
+            (embedding.length() - 1.0).abs() < 1e-5,
+            "{}",
+            embedding.length()
+        );
+        assert!((embedding.values()[0] - 0.6).abs() < 1e-5);
+        assert!((embedding.values()[1] - 0.8).abs() < 1e-5);
+    }
+
+    // face-embedding AC-4: Ein Nullvektor lässt sich nicht skalieren und wird
+    // abgelehnt, statt als Einheitsvektor aus Nullen gespeichert zu werden.
+    #[test]
+    fn zero_vector_is_rejected() {
+        let values = vec![0.0_f32; EMBEDDING_DIMENSIONS];
+        assert_eq!(
+            Embedding::normalized(values, model()),
+            Err(DomainError::EmptyEmbedding)
+        );
+    }
+
+    // face-embedding AC-4: Falsche Dimension und nicht-endliche Werte werden
+    // auch beim Normalisieren abgelehnt.
+    #[test]
+    fn normalized_vector_is_validated() {
+        assert_eq!(
+            Embedding::normalized(vec![1.0; 8], model()),
+            Err(DomainError::EmbeddingDimensions {
+                expected: 512,
+                actual: 8
+            })
+        );
+
+        let mut values = vec![1.0_f32; EMBEDDING_DIMENSIONS];
+        values[9] = f32::INFINITY;
+        assert_eq!(
+            Embedding::normalized(values, model()),
+            Err(DomainError::NonFiniteEmbedding)
+        );
     }
 }

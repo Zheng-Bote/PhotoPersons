@@ -101,6 +101,35 @@ impl fmt::Display for Selected {
     }
 }
 
+/// Die Ausführungsorte, die für dieses Backend angemeldet werden.
+///
+/// Der genannte Ort steht vorn; CPU folgt als Rückfall, damit ein Modell mit
+/// nicht unterstützten Operatoren nicht komplett scheitert.
+pub(crate) fn providers(selected: Selected) -> Vec<ort::ep::ExecutionProviderDispatch> {
+    let mut providers: Vec<ort::ep::ExecutionProviderDispatch> = Vec::new();
+    match selected {
+        Selected::Cpu => {}
+        Selected::CoreMl => {
+            #[cfg(feature = "coreml")]
+            providers.push(ort::ep::CoreML::default().build());
+        }
+        Selected::Cuda => {
+            #[cfg(feature = "cuda")]
+            providers.push(ort::ep::CUDA::default().build());
+        }
+        Selected::Rocm => {
+            #[cfg(feature = "rocm")]
+            providers.push(ort::ep::ROCm::default().build());
+        }
+        Selected::OpenVino => {
+            #[cfg(feature = "openvino")]
+            providers.push(ort::ep::OpenVINO::default().build());
+        }
+    }
+    providers.push(ort::ep::CPU::default().build());
+    providers
+}
+
 /// Ob ein Ausführungsort in diesem Bau enthalten ist.
 #[must_use]
 pub const fn compiled_in(backend: Selected) -> bool {
