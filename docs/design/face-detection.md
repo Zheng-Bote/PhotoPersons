@@ -10,6 +10,7 @@ touches:
   - README.md
   - docs/adr/**
   - tools/**
+  - .github/**
 ---
 
 # Tech Spec — Gesichter erkennen (`face-detection`)
