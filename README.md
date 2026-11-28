@@ -17,7 +17,9 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 ```
 
-Voraussetzung ist Rust 1.85 oder neuer (Edition 2024).
+Voraussetzung ist Rust 1.85 oder neuer (Edition 2024). Unter macOS braucht es
+**macOS 13.4 oder neuer**: Die vorgebaute ONNX Runtime verlangt diese
+Mindestversion, `.cargo/config.toml` setzt sie.
 
 ## Benutzen
 

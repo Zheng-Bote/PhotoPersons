@@ -42,4 +42,9 @@ must_use_candidate = "allow"
 doc_markdown = "allow"
 
 [profile.release]
-lto = "thin"
+# Kein LTO: Mit `lto = "thin"` zieht der Linker beim Bauen alle Objekte der
+# vorgebauten ONNX Runtime herein, darunter die CoreML-Teile. Diese verlangen
+# `___isPlatformVersionAtLeast`, das die Linkzeile von rustc (`-nodefaultlibs`)
+# nicht auflöst — der Release-Bau bricht auf macOS ab. Ohne LTO werden die
+# ungenutzten Objekte verworfen, der Bau läuft durch.
+lto = false

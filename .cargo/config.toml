@@ -1,0 +1,9 @@
+# Die vorgebaute ONNX Runtime verlangt macOS 13.4 als Mindestversion. Ohne
+# diesen Wert bricht der Release-Bau ab: Beim Linken (mit LTO) zieht der
+# Linker Objekte mit höherer Mindestversion heran als das Standardziel 11.0,
+# und die CoreML-Teile verlangen ein Symbol, das erst ab diesem Ziel entsteht.
+#
+# Die Variable wird nur von der Apple-Toolchain gelesen; auf Linux ist sie
+# wirkungslos.
+[env]
+MACOSX_DEPLOYMENT_TARGET = "13.4"
