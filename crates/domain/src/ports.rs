@@ -2,37 +2,42 @@
 //!
 //! Ein Port ist die einzige Stelle, an der eine Schicht von außen abhängt. Die
 //! Traits beschreiben, was der Kern braucht, nicht wie es entsteht: Ob die
-//! Fotos am Ende in SQLite liegen und die Embeddings aus ONNX Runtime, Candle
-//! oder Tract kommen, entscheidet die Konfiguration im Adapter
+//! Fotos am Ende in SQLite liegen, die Dateien über das Dateisystem kommen und
+//! die Embeddings aus ONNX Runtime, Candle oder Tract, entscheidet der Adapter
 //! (`constitution.md`, Architektur 3 und 4).
 
 use crate::embedding::{Embedding, ModelName};
 use crate::error::{StorageError, VisionError};
 use crate::geometry::FaceBox;
 use crate::ids::PhotoId;
-use crate::photo::{PhotoRecord, Sha256Digest};
+use crate::photo::Sha256Digest;
+use crate::scan::{ScanError, SourceFile, StoredFile};
 
 /// Zugriff auf den Fotobestand.
 ///
-/// Der Vertrag ist absichtlich inhaltsorientiert: Ein Foto wird über seine
-/// Prüfsumme wiedergefunden, nicht über seinen Pfad.
+/// Der Vertrag ist inhaltsorientiert: Ein Bild wird über seine Prüfsumme
+/// wiedergefunden, nicht über seinen Pfad. Pfade sind Fundstellen desselben
+/// Bildes, und es können mehrere sein.
 pub trait PhotoRepository: Send + Sync {
-    /// Legt ein Foto an und gibt seine Kennung zurück.
+    /// Legt ein Bild an oder gibt die Kennung des vorhandenen zurück.
+    ///
+    /// Idempotent über die Prüfsumme: Ein zweiter Aufruf mit demselben Inhalt
+    /// erzeugt keinen zweiten Eintrag.
     ///
     /// # Errors
     ///
-    /// Liefert [`StorageError::Conflict`], wenn die Prüfsumme bereits existiert,
-    /// und [`StorageError::Unavailable`], wenn der Speicher nicht erreichbar ist.
-    fn insert(&self, photo: &PhotoRecord) -> Result<PhotoId, StorageError>;
+    /// Liefert [`StorageError::Unavailable`], wenn der Speicher nicht erreichbar ist.
+    fn upsert_photo(&self, digest: &Sha256Digest, size_bytes: u64)
+    -> Result<PhotoId, StorageError>;
 
-    /// Sucht ein Foto über seine Prüfsumme.
+    /// Sucht ein Bild über seine Prüfsumme.
     ///
     /// # Errors
     ///
     /// Liefert [`StorageError::Unavailable`], wenn der Speicher nicht erreichbar ist.
     fn find_by_digest(&self, digest: &Sha256Digest) -> Result<Option<PhotoId>, StorageError>;
 
-    /// Anzahl der gespeicherten Fotos.
+    /// Anzahl der Bilder im Bestand — unabhängig davon, wie viele Pfade darauf zeigen.
     ///
     /// # Errors
     ///
@@ -47,6 +52,70 @@ pub trait PhotoRepository: Send + Sync {
     fn is_empty(&self) -> Result<bool, StorageError> {
         self.count().map(|count| count == 0)
     }
+
+    /// Sucht die Fundstelle eines Pfades mit ihrem gespeicherten Zustand.
+    ///
+    /// Der Zustand (Größe, Änderungszeit) entscheidet, ob ein erneuter Lauf die
+    /// Datei überspringen darf.
+    ///
+    /// # Errors
+    ///
+    /// Liefert [`StorageError::Unavailable`], wenn der Speicher nicht erreichbar ist.
+    fn find_file(&self, path: &str) -> Result<Option<StoredFile>, StorageError>;
+
+    /// Legt eine Fundstelle an oder aktualisiert sie.
+    ///
+    /// # Errors
+    ///
+    /// Liefert [`StorageError::Unavailable`], wenn der Speicher nicht erreichbar ist.
+    fn save_file(&self, file: &StoredFile) -> Result<(), StorageError>;
+
+    /// Anzahl der Fundstellen im Bestand.
+    ///
+    /// # Errors
+    ///
+    /// Liefert [`StorageError::Unavailable`], wenn der Speicher nicht erreichbar ist.
+    fn count_files(&self) -> Result<u64, StorageError>;
+}
+
+/// Liest Bilddateien aus dem Dateisystem und berechnet ihre Prüfsumme.
+///
+/// Getrennt vom Repository, weil Scannen und Speichern verschiedene Fehler
+/// haben: Eine unlesbare Datei ist kein Speicherproblem, und ein voller
+/// Datenträger ist keine unlesbare Datei.
+pub trait PhotoSource: Send + Sync {
+    /// Sammelt alle Kandidaten unter den angegebenen Wurzeln.
+    ///
+    /// Nur Dateien der Pflichtformate werden zurückgegeben; alles andere wird
+    /// übergangen.
+    ///
+    /// # Errors
+    ///
+    /// Liefert [`ScanError::Unreadable`], wenn eine Wurzel selbst nicht lesbar
+    /// ist. Unlesbare Unterverzeichnisse und einzelne Dateien beenden den Lauf
+    /// nicht.
+    fn list(&self, roots: &[String]) -> Result<Vec<SourceFile>, ScanError>;
+
+    /// Berechnet die Prüfsummen für die übergebenen Dateien.
+    ///
+    /// Das Ergebnis hat einen Eintrag je Eingabedatei, in derselben
+    /// Reihenfolge. Eine unlesbare Datei wird als Fehler gemeldet und beendet
+    /// den Lauf nicht.
+    fn hash_all(&self, files: &[SourceFile]) -> Vec<HashOutcome>;
+}
+
+/// Ergebnis einer Prüfsummenberechnung.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HashOutcome {
+    /// Die Prüfsumme konnte berechnet werden.
+    Hashed(Sha256Digest),
+    /// Die Datei war nicht lesbar; die Meldung nennt den Grund.
+    Failed {
+        /// Pfad der betroffenen Datei.
+        path: String,
+        /// Grund des Fehlers.
+        reason: String,
+    },
 }
 
 /// Ein Bildformat, das die Pipeline verarbeiten kann.
@@ -77,6 +146,24 @@ impl ImageFormat {
             Self::Heif => "heif",
             Self::Tiff => "tiff",
             Self::Avif => "avif",
+        }
+    }
+
+    /// Erkennt das Format an einer Dateiendung, unabhängig von der Schreibweise.
+    ///
+    /// Die Pflichtformate aus `data/prompt.md` sind JPG, JPEG, PNG, WEBP, HEIF
+    /// und HEIC; TIFF und AVIF sind optional und werden mit erkannt.
+    #[must_use]
+    pub fn from_extension(extension: &str) -> Option<Self> {
+        let lower = extension.to_ascii_lowercase();
+        match lower.as_str() {
+            "jpg" | "jpeg" => Some(Self::Jpeg),
+            "png" => Some(Self::Png),
+            "webp" => Some(Self::WebP),
+            "heif" | "heic" => Some(Self::Heif),
+            "tif" | "tiff" => Some(Self::Tiff),
+            "avif" => Some(Self::Avif),
+            _ => None,
         }
     }
 }
@@ -168,4 +255,26 @@ pub trait FaceEmbedder: Send + Sync {
 
     /// Das geladene Embedding-Modell.
     fn model_name(&self) -> &ModelName;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // photo-scan AC-1: Die Pflichtformate werden unabhängig von der Schreibweise
+    // erkannt; fremde Endungen nicht.
+    #[test]
+    fn formats_are_recognized_case_insensitively() {
+        assert_eq!(ImageFormat::from_extension("JPG"), Some(ImageFormat::Jpeg));
+        assert_eq!(ImageFormat::from_extension("jpeg"), Some(ImageFormat::Jpeg));
+        assert_eq!(ImageFormat::from_extension("PnG"), Some(ImageFormat::Png));
+        assert_eq!(ImageFormat::from_extension("WEBP"), Some(ImageFormat::WebP));
+        assert_eq!(ImageFormat::from_extension("heic"), Some(ImageFormat::Heif));
+        assert_eq!(ImageFormat::from_extension("HEIF"), Some(ImageFormat::Heif));
+        assert_eq!(ImageFormat::from_extension("tiff"), Some(ImageFormat::Tiff));
+        assert_eq!(ImageFormat::from_extension("avif"), Some(ImageFormat::Avif));
+        assert_eq!(ImageFormat::from_extension("gif"), None);
+        assert_eq!(ImageFormat::from_extension("txt"), None);
+        assert_eq!(ImageFormat::from_extension(""), None);
+    }
 }

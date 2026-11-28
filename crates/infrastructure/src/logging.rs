@@ -93,7 +93,24 @@ pub fn subscriber<W>(format: LogFormat, writer: W) -> Box<dyn Subscriber + Send 
 where
     W: for<'a> MakeWriter<'a> + Send + Sync + 'static,
 {
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    subscriber_at(format, writer, tracing::Level::INFO)
+}
+
+/// Baut einen Subscriber mit einer Mindeststufe.
+///
+/// `RUST_LOG` hat Vorrang vor der Stufe, damit sich der Lauf von außen
+/// nachregeln lässt, ohne Argumente zu ändern.
+#[must_use]
+pub fn subscriber_at<W>(
+    format: LogFormat,
+    writer: W,
+    level: tracing::Level,
+) -> Box<dyn Subscriber + Send + Sync>
+where
+    W: for<'a> MakeWriter<'a> + Send + Sync + 'static,
+{
+    let filter =
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(format!("{level}")));
     let builder = tracing_subscriber::fmt::Subscriber::builder()
         .with_env_filter(filter)
         .with_writer(writer)
@@ -103,6 +120,17 @@ where
         LogFormat::Text => Box::new(builder.finish()),
         LogFormat::Json => Box::new(builder.json().finish()),
     }
+}
+
+/// Setzt den globalen Subscriber mit einer Mindeststufe auf stderr.
+///
+/// # Errors
+///
+/// Liefert [`LogError::AlreadyInitialized`], wenn bereits ein globaler
+/// Subscriber gesetzt ist.
+pub fn init_at(format: LogFormat, level: tracing::Level) -> Result<(), LogError> {
+    let subscriber = subscriber_at(format, std::io::stderr, level);
+    tracing::subscriber::set_global_default(subscriber).map_err(|_| LogError::AlreadyInitialized)
 }
 
 /// Meldet den Abschluss eines Scans — ohne Pfade und ohne Personendaten.

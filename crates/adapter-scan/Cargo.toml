@@ -1,0 +1,21 @@
+[package]
+name = "photopersons-adapter-scan"
+description = "Dateisystem-Adapter: findet Bilddateien und berechnet Prüfsummen"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+photopersons-domain.workspace = true
+rayon.workspace = true
+sha2.workspace = true
+tracing.workspace = true
+walkdir.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

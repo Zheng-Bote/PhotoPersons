@@ -7,4 +7,6 @@ pub mod config;
 pub mod logging;
 
 pub use config::{Backend, Clustering, Config, ConfigError, Database, Method, Models};
-pub use logging::{ALLOWED_FIELDS, LogError, LogFormat, init, scan_finished, subscriber};
+pub use logging::{
+    ALLOWED_FIELDS, LogError, LogFormat, init, init_at, scan_finished, subscriber, subscriber_at,
+};

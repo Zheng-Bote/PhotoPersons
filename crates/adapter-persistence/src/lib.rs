@@ -1,20 +1,16 @@
-//! Persistenz-Adapter von PhotoPersons.
+//! Persistenz-Adapter von PhotoPersons ohne Datenträger.
 //!
-//! Aktuell liegt hier ein flüchtiger Bestand im Arbeitsspeicher. Er ist kein
-//! Platzhalter, sondern die Implementierung, gegen die die Anwendungsschicht
-//! bis zum Feature `photo-scan` läuft: Duplikate werden über die Prüfsumme
-//! erkannt, Kennungen werden fortlaufend vergeben, nichts geht stillschweigend
-//! verloren. Der SQLite-Adapter ersetzt ihn, ohne dass der Kern sich ändert.
+//! Der Bestand lebt im Arbeitsspeicher. Er dient Tests und Werkzeugen, die
+//! keinen Bestand auf der Platte hinterlassen wollen; für den Betrieb ist
+//! `photopersons-adapter-sqlite` zuständig. Beide erfüllen denselben Port, und
+//! der Kern kennt keinen von beiden.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use photopersons_domain::{PhotoId, PhotoRecord, PhotoRepository, Sha256Digest, StorageError};
+use photopersons_domain::{PhotoId, PhotoRepository, Sha256Digest, StorageError, StoredFile};
 
 /// Fotobestand im Arbeitsspeicher.
-///
-/// Der Bestand lebt nur so lange wie der Prozess. Er ist für Tests und für den
-/// Betrieb ohne Datenbank gedacht, nicht als dauerhafte Ablage.
 #[derive(Debug, Default)]
 pub struct InMemoryPhotoRepository {
     state: Mutex<State>,
@@ -24,7 +20,8 @@ pub struct InMemoryPhotoRepository {
 struct State {
     next_id: u64,
     by_digest: HashMap<Sha256Digest, PhotoId>,
-    photos: Vec<PhotoRecord>,
+    sizes: HashMap<PhotoId, u64>,
+    files: HashMap<String, StoredFile>,
 }
 
 impl InMemoryPhotoRepository {
@@ -34,16 +31,28 @@ impl InMemoryPhotoRepository {
         Self::default()
     }
 
-    /// Ein Schnappschuss aller Fotos in Aufnahmereihenfolge.
+    /// Alle gespeicherten Fundstellen, sortiert nach Pfad.
     ///
     /// # Errors
     ///
     /// Liefert [`StorageError::Unavailable`], wenn die interne Sperre vergiftet
-    /// ist — das kann nur passieren, wenn ein anderer Thread beim Sperren
-    /// abgebrochen ist.
-    pub fn snapshot(&self) -> Result<Vec<PhotoRecord>, StorageError> {
+    /// ist.
+    pub fn files(&self) -> Result<Vec<StoredFile>, StorageError> {
         let state = self.lock()?;
-        Ok(state.photos.clone())
+        let mut files: Vec<StoredFile> = state.files.values().cloned().collect();
+        files.sort_by(|left, right| left.path.cmp(&right.path));
+        Ok(files)
+    }
+
+    /// Die gespeicherte Größe eines Bildes.
+    ///
+    /// # Errors
+    ///
+    /// Liefert [`StorageError::Unavailable`], wenn die interne Sperre vergiftet
+    /// ist.
+    pub fn size_of(&self, photo: PhotoId) -> Result<Option<u64>, StorageError> {
+        let state = self.lock()?;
+        Ok(state.sizes.get(&photo).copied())
     }
 
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, State>, StorageError> {
@@ -54,15 +63,19 @@ impl InMemoryPhotoRepository {
 }
 
 impl PhotoRepository for InMemoryPhotoRepository {
-    fn insert(&self, photo: &PhotoRecord) -> Result<PhotoId, StorageError> {
+    fn upsert_photo(
+        &self,
+        digest: &Sha256Digest,
+        size_bytes: u64,
+    ) -> Result<PhotoId, StorageError> {
         let mut state = self.lock()?;
-        if state.by_digest.contains_key(&photo.digest()) {
-            return Err(StorageError::Conflict);
+        if let Some(id) = state.by_digest.get(digest) {
+            return Ok(*id);
         }
         state.next_id += 1;
         let id = PhotoId::new(state.next_id);
-        state.by_digest.insert(photo.digest(), id);
-        state.photos.push(photo.clone());
+        state.by_digest.insert(*digest, id);
+        state.sizes.insert(id, size_bytes);
         Ok(id)
     }
 
@@ -73,57 +86,68 @@ impl PhotoRepository for InMemoryPhotoRepository {
 
     fn count(&self) -> Result<u64, StorageError> {
         let state = self.lock()?;
-        Ok(state.photos.len() as u64)
+        Ok(state.by_digest.len() as u64)
+    }
+
+    fn find_file(&self, path: &str) -> Result<Option<StoredFile>, StorageError> {
+        let state = self.lock()?;
+        Ok(state.files.get(path).cloned())
+    }
+
+    fn save_file(&self, file: &StoredFile) -> Result<(), StorageError> {
+        let mut state = self.lock()?;
+        state.files.insert(file.path.clone(), file.clone());
+        Ok(())
+    }
+
+    fn count_files(&self) -> Result<u64, StorageError> {
+        let state = self.lock()?;
+        Ok(state.files.len() as u64)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use photopersons_domain::PhotoPath;
 
-    fn photo(path: &str, digest_byte: u8) -> PhotoRecord {
-        let hex = format!("{digest_byte:02x}").repeat(32);
-        PhotoRecord::new(
-            PhotoPath::new(path).expect("absoluter Pfad"),
-            Sha256Digest::from_hex(&hex).expect("gültige Prüfsumme"),
-            1024,
-        )
+    fn digest(byte: u8) -> Sha256Digest {
+        Sha256Digest::from_hex(&format!("{byte:02x}").repeat(32)).expect("gültige Prüfsumme")
     }
 
-    // workspace-scaffold AC-2: Der Adapter erfüllt den Port des Kerns, ohne dass
-    // der Kern ihn kennt.
+    // photo-scan AC-2: Derselbe Inhalt zweimal ergibt eine Kennung, nicht zwei
+    // Einträge — der Adapter ist idempotent über die Prüfsumme.
     #[test]
-    fn insert_and_find_round_trip() {
+    fn upsert_is_idempotent() {
         let repository = InMemoryPhotoRepository::new();
-        let record = photo("/bilder/eins.jpg", 0xab);
-        let id = repository.insert(&record).expect("erster Eintrag");
-        assert_eq!(repository.find_by_digest(&record.digest()), Ok(Some(id)));
-        assert_eq!(repository.count(), Ok(1));
-        assert_eq!(repository.is_empty(), Ok(false));
-    }
-
-    // workspace-scaffold AC-2: Ein Duplikat wird über die Prüfsumme erkannt,
-    // auch wenn der Pfad ein anderer ist.
-    #[test]
-    fn duplicate_digest_is_rejected() {
-        let repository = InMemoryPhotoRepository::new();
-        repository
-            .insert(&photo("/bilder/eins.jpg", 0x01))
-            .expect("erster Eintrag");
-        let duplicate = repository.insert(&photo("/kopie/eins.jpg", 0x01));
-        assert_eq!(duplicate, Err(StorageError::Conflict));
-        assert_eq!(repository.count(), Ok(1));
-    }
-
-    // workspace-scaffold AC-2: Kennungen sind fortlaufend und stabil.
-    #[test]
-    fn ids_are_sequential() {
-        let repository = InMemoryPhotoRepository::new();
-        let first = repository.insert(&photo("/bilder/eins.jpg", 0x01));
-        let second = repository.insert(&photo("/bilder/zwei.jpg", 0x02));
+        let first = repository.upsert_photo(&digest(0x01), 1024);
+        let second = repository.upsert_photo(&digest(0x01), 1024);
         assert_eq!(first, Ok(PhotoId::new(1)));
-        assert_eq!(second, Ok(PhotoId::new(2)));
-        assert_eq!(repository.snapshot().map(|photos| photos.len()), Ok(2));
+        assert_eq!(second, first);
+        assert_eq!(repository.count(), Ok(1));
+    }
+
+    // photo-scan AC-3: Zwei Pfade mit demselben Inhalt teilen sich ein Bild.
+    #[test]
+    fn files_share_one_photo() {
+        let repository = InMemoryPhotoRepository::new();
+        let photo = repository
+            .upsert_photo(&digest(0x02), 2048)
+            .expect("Bild anlegen");
+        repository
+            .save_file(&StoredFile::new("/a/eins.jpg".to_owned(), photo, 2048, 10))
+            .expect("Fundstelle");
+        repository
+            .save_file(&StoredFile::new("/b/eins.jpg".to_owned(), photo, 2048, 10))
+            .expect("Fundstelle");
+
+        assert_eq!(repository.count(), Ok(1));
+        assert_eq!(repository.count_files(), Ok(2));
+        assert_eq!(
+            repository
+                .find_file("/b/eins.jpg")
+                .map(|file| file.map(|f| f.photo)),
+            Ok(Some(photo))
+        );
+        assert_eq!(repository.size_of(photo), Ok(Some(2048)));
     }
 }

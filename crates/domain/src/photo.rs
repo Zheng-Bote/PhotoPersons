@@ -88,10 +88,19 @@ impl Sha256Digest {
     }
 }
 
+impl std::fmt::Display for Sha256Digest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.to_hex())
+    }
+}
+
 /// Ein Foto im Bestand.
+///
+/// Der Bestand führt Bilder über ihre Prüfsumme; ein Pfad ist eine
+/// Fundstelle. Beides getrennt zu halten ist die Voraussetzung dafür, dass
+/// dieselbe Datei unter mehreren Pfaden nur einmal gezählt wird.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PhotoRecord {
-    path: PhotoPath,
     digest: Sha256Digest,
     size_bytes: u64,
 }
@@ -99,18 +108,8 @@ pub struct PhotoRecord {
 impl PhotoRecord {
     /// Legt einen Fotoeintrag an.
     #[must_use]
-    pub const fn new(path: PhotoPath, digest: Sha256Digest, size_bytes: u64) -> Self {
-        Self {
-            path,
-            digest,
-            size_bytes,
-        }
-    }
-
-    /// Wo das Foto liegt.
-    #[must_use]
-    pub const fn path(&self) -> &PhotoPath {
-        &self.path
+    pub const fn new(digest: Sha256Digest, size_bytes: u64) -> Self {
+        Self { digest, size_bytes }
     }
 
     /// Inhaltliche Prüfsumme.

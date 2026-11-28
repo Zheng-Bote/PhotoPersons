@@ -1,0 +1,18 @@
+[package]
+name = "photopersons-adapter-sqlite"
+description = "SQLite-Adapter für den Fotobestand"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+photopersons-domain.workspace = true
+rusqlite.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
