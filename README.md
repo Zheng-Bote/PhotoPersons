@@ -107,6 +107,35 @@ hier nicht: Gesichter ohne Landmarken werden gezählt und übergangen.
 Ein zweiter Lauf ist billig: Was schon einen Vektor hat, wird übersprungen. Jedes
 Foto wird dabei nur einmal gelesen, auch wenn mehrere Gesichter darauf warten.
 
+### Gesichter gruppieren
+
+```bash
+photopersons cluster
+```
+
+Gruppiert die Vektoren nach Ähnlichkeit und speichert die Gruppen. Eine Gruppe
+ist noch keine Person — sie hat eine Nummer und eine Größe, keinen Namen.
+
+```text
+gesichter:   24017
+gruppen:     312
+größte:      1841
+rauschen:    1204
+```
+
+**Rauschen bleibt Rauschen.** Ein Gesicht, das zu keiner Gruppe passt, bekommt
+keine. Es in die nächstbeste Gruppe zu drücken wäre unsichtbar falsch — eine
+verwechselte Person fällt niemandem auf.
+
+Zwei Verfahren stehen zur Wahl:
+
+- `hdbscan` (Vorgabe) — dichtebasiert mit **variabler** Dichte. Braucht keinen
+  Radius; findet enge und weite Gruppen nebeneinander.
+- `dbscan` — dichtebasiert mit festem Radius `threshold`. Einfacher, aber der
+  Radius muss zur Datenlage passen.
+
+Ein Lauf clustert den ganzen Bestand neu und ersetzt die vorherigen Gruppen.
+
 **Ein Modell wird nicht mitgeliefert.** Es muss als ONNX-Datei vorliegen, und
 der Pfad steht in `models.detector`. Fehlt sie, endet der Befehl mit einer
 Meldung, die den erwarteten Pfad nennt.
@@ -143,8 +172,10 @@ backend = "auto"          # auto | cpu | metal | cuda | rocm | openvino
 enable_exif = false       # Default: aus
 
 [clustering]
-method = "hdbscan"        # hdbscan | dbscan | agglomerative
-threshold = 0.45
+method = "hdbscan"        # hdbscan | dbscan
+threshold = 0.45          # Kosinusabstand; nur bei dbscan als Radius
+min_points = 3
+min_cluster_size = 3
 
 [embedding]
 size = 112
