@@ -1,0 +1,119 @@
+name: Feature Specification
+description: Neues Feature für PhotoPersons vorschlagen (Grundlage für PRD, Tech Spec und Plan)
+title: "Feature: "
+labels: ["feature"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Vor dem Ausfüllen: `sdd next` zeigt den Projektstand.
+        Der Ablauf ist Issue → PRD → Tech Spec (wenn nötig) → Plan → Umsetzung.
+        Der Feature-Slug hier ist derselbe wie im PRD, im Plan und im Branch `feature/<slug>`.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: Welches Problem besteht, für wen, und warum jetzt? Ohne Lösungsidee beschreiben.
+      placeholder: Beschreib das Problem, nicht die Lösung.
+    validations:
+      required: true
+
+  - type: textarea
+    id: goal
+    attributes:
+      label: Ziel
+      description: Was soll nach dem Feature möglich sein? Ein bis drei prüfbare Sätze.
+    validations:
+      required: true
+
+  - type: input
+    id: slug
+    attributes:
+      label: Feature-Slug
+      description: Kleinbuchstaben und Bindestriche, identisch mit PRD, Plan und Branch feature/<slug>.
+      placeholder: face-clustering
+    validations:
+      required: true
+
+  - type: textarea
+    id: in-scope
+    attributes:
+      label: In Scope
+      description: Was gehört zu diesem Feature? Stichpunkte genügen.
+    validations:
+      required: true
+
+  - type: textarea
+    id: out-of-scope
+    attributes:
+      label: Nicht-Ziele
+      description: Was gehört ausdrücklich nicht dazu? Das schützt vor schleichender Ausweitung.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: areas
+    attributes:
+      label: Betroffene Bereiche
+      description: Mehrfachauswahl möglich.
+      multiple: true
+      options:
+        - CLI (photopersons …, clap)
+        - Application / Domain
+        - Vision (Detektor, Embedding, Inferenz-Backend)
+        - Clustering / Zuordnung
+        - Persistence (SQLite-Schema, Migration)
+        - Plugin-System (WIT, Wasmtime)
+        - Metadaten / EXIF
+        - Export
+        - Packaging / CI
+
+  - type: textarea
+    id: acceptance-criteria
+    attributes:
+      label: Akzeptanzkriterien
+      description: |
+        Je Kriterium eine Zeile als `AC-<n>: <prüfbare Aussage>`. Jedes Kriterium bekommt später
+        genau einen Test; der Test nennt sein Kriterium in der Zeile direkt darüber als Kommentar
+        (`// <slug> AC-<n>: …`).
+      value: |
+        AC-1: 
+        AC-2: 
+        AC-3: 
+      render: markdown
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: constitution
+    attributes:
+      label: Abgleich mit der Verfassung
+      description: constitution.md ist bindend. Bitte bestätigen.
+      options:
+        - label: "Layering: Abhängigkeiten zeigen nach innen; der Domain-Kern bleibt frei von Datenbank, Dateisystem und Inferenz-Backend."
+          required: true
+        - label: "Austauschbarkeit: Neue Modelle und Backends kommen über Konfiguration und Ports, nicht über Änderungen an Application- oder Domain-Code."
+          required: true
+        - label: "Lokal und offline: Kein Netzwerkzugriff, keine Telemetrie, keine Cloud-Dienste, keine Online-Konten."
+          required: true
+        - label: "Datenschutz: Embeddings bleiben lokal, EXIF bleibt standardmäßig aus und ist nie Voraussetzung für Erkennung oder Zuordnung."
+          required: true
+        - label: "Rust 2024: Kein unsafe ohne SAFETY-Begründung, keine Stubs oder Pseudocode."
+          required: true
+        - label: "Performance: Keine Verschlechterung des Durchsatzes für Bestände über 100.000 Fotos."
+          required: true
+
+  - type: checkboxes
+    id: dod
+    attributes:
+      label: Definition of Done
+      description: Gilt zusätzlich zu den Akzeptanzkriterien.
+      options:
+        - label: Test je Akzeptanzkriterium vorhanden und grün (cargo test --workspace --all-targets)
+          required: true
+        - label: sdd lint ohne Befund, sdd gate pre-merge grün
+          required: true
+        - label: Doku aktualisiert (README; bei Architekturänderung die arc42-Doku unter docs/)
+        - label: Pull Request mit "Closes #<Nummer dieses Issues>" — nur die englischen Schlüsselwörter schließen das Issue
+          required: true
