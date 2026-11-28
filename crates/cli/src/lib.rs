@@ -13,12 +13,14 @@ use clap::{Parser, Subcommand, ValueEnum};
 use photopersons_adapter_persistence::InMemoryPhotoRepository;
 use photopersons_adapter_scan::FsPhotoSource;
 use photopersons_adapter_sqlite::SqlitePhotoRepository;
-use photopersons_adapter_vision::{DetectorSettings, OnnxDetector, Requested};
+use photopersons_adapter_vision::{
+    ChannelOrder, ConfidenceMode, DetectorSettings, OnnxDetector, Requested,
+};
 use photopersons_application::{
     Application, DetectService, DetectSummary, ScanService, ScanSummary,
 };
 use photopersons_domain::{FaceDetector, ScanError, StorageError, VisionError};
-use photopersons_infrastructure::{Config, ConfigError, LogError, LogFormat};
+use photopersons_infrastructure::{Channel, Confidence, Config, ConfigError, LogError, LogFormat};
 
 /// Gesichtserkennung für große Fotobestände — vollständig lokal.
 #[derive(Debug, Parser)]
@@ -281,6 +283,14 @@ fn detector_settings(config: &Config) -> Result<DetectorSettings, CliError> {
         nms_iou: config.detector.nms_iou,
         max_faces: config.detector.max_faces,
         backend,
+        confidence: match config.detector.confidence {
+            Confidence::Softmax => ConfidenceMode::Softmax,
+            Confidence::Logits => ConfidenceMode::Logits,
+        },
+        channel_order: match config.detector.channel_order {
+            Channel::Rgb => ChannelOrder::Rgb,
+            Channel::Bgr => ChannelOrder::Bgr,
+        },
         anchors: photopersons_adapter_vision::AnchorConfig {
             strides: config.detector.strides,
             min_sizes: config.detector.min_sizes,

@@ -16,9 +16,11 @@ use tracing::debug;
 
 use crate::backend::{self, Requested, Selected};
 use crate::decode::{DecodedImage, decode};
-use crate::preprocess::{ModelBox, prepare};
+use crate::preprocess::{ChannelOrder, ModelBox, prepare};
 use crate::retinaface::non_maximum_suppression;
-use crate::retinaface::{AnchorConfig, Detection, anchors, decode as decode_detections};
+use crate::retinaface::{
+    AnchorConfig, ConfidenceMode, Detection, anchors, decode as decode_detections,
+};
 
 /// Einstellungen des Detektors.
 ///
@@ -42,6 +44,10 @@ pub struct DetectorSettings {
     pub max_faces: usize,
     /// Gewünschtes Backend.
     pub backend: Requested,
+    /// Wie die Zuversicht aus der Modellausgabe zu lesen ist.
+    pub confidence: ConfidenceMode,
+    /// Kanalreihenfolge, die das Modell erwartet.
+    pub channel_order: ChannelOrder,
 }
 
 impl Default for DetectorSettings {
@@ -55,6 +61,8 @@ impl Default for DetectorSettings {
             nms_iou: 0.4,
             max_faces: 750,
             backend: Requested::Auto,
+            confidence: ConfidenceMode::Softmax,
+            channel_order: ChannelOrder::Bgr,
         }
     }
 }
@@ -166,6 +174,7 @@ impl OnnxDetector {
             self.settings.size,
             self.settings.mean,
             self.settings.std,
+            self.settings.channel_order,
         )?;
         let tensor = Tensor::from_array((
             vec![
@@ -212,6 +221,7 @@ impl OnnxDetector {
             &expected,
             self.settings.anchors.variance,
             self.settings.score_threshold,
+            self.settings.confidence,
         )
         .map_err(VisionError::Inference)?;
 

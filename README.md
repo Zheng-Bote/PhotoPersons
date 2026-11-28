@@ -123,7 +123,7 @@ threshold = 0.45
 
 [detector]
 size = 640
-mean = [0.0, 0.0, 0.0]    # Normalisierung vor der Inferenz
+mean = [104.0, 117.0, 123.0]  # in der Reihenfolge von channel_order
 std = [1.0, 1.0, 1.0]
 score_threshold = 0.5
 nms_iou = 0.4
@@ -132,11 +132,24 @@ strides = [8, 16, 32]
 min_sizes = [[16.0, 32.0], [64.0, 128.0], [256.0, 512.0]]
 aspect_ratios = [1.0]
 variance = [0.1, 0.2]
+confidence = "softmax"    # softmax | logits
+channel_order = "bgr"     # rgb | bgr
 ```
 
 Der `[detector]`-Abschnitt beschreibt das Modell: Größe, Normalisierung,
-Schwellwerte und Anker-Layout. Ein anderes RetinaFace-Modell braucht andere
-Werte, aber keinen anderen Code.
+Schwellwerte, Anker-Layout und zwei Angaben, die leicht zu übersehen sind und
+die Zahlen still verfälschen:
+
+- **`confidence`** — liefert das Modell bereits Wahrscheinlichkeiten (`softmax`)
+  oder rohe Logits (`logits`)? Die Referenzfamilie aus
+  [`biubug6/Pytorch_Retinaface`](https://github.com/biubug6/Pytorch_Retinaface)
+  endet mit Softmax. Wer hier das Falsche einträgt, bekommt Zuversichten um 0,7
+  statt 0,99 — plausible Zahlen, falsche Skala.
+- **`channel_order`** — liest das Modell BGR (wie OpenCV, Standard der
+  Referenzfamilie) oder RGB? `mean` gilt in derselben Reihenfolge.
+
+Beide sind keine Feinheiten: Sie entscheiden, ob eine Schwelle von 0,9 etwas
+findet oder nichts. Die Defaults passen zur Referenzfamilie.
 
 Unbekannte Felder werden abgelehnt statt stillschweigend ignoriert, und eine
 ungültige Datei meldet Pfad und Feld.

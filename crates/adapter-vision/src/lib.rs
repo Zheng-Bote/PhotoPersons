@@ -21,5 +21,7 @@ pub mod retinaface;
 pub use backend::{Requested, Selected};
 pub use decode::{DecodedImage, decode};
 pub use onnx::{DetectorSettings, OnnxDetector};
-pub use preprocess::{Letterbox, ModelBox, ModelInput, prepare};
-pub use retinaface::{Anchor, AnchorConfig, Detection, anchors, non_maximum_suppression};
+pub use preprocess::{ChannelOrder, Letterbox, ModelBox, ModelInput, prepare};
+pub use retinaface::{
+    Anchor, AnchorConfig, ConfidenceMode, Detection, anchors, non_maximum_suppression,
+};

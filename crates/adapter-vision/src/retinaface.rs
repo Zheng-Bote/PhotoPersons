@@ -83,6 +83,31 @@ impl AnchorConfig {
     }
 }
 
+/// Wie die Zuversicht aus dem zweiten Tensor zu lesen ist.
+///
+/// Diese Wahl ist eine Eigenschaft des Modells, nicht des Codes. Die
+/// Referenzfamilie (biubug6/Pytorch_Retinaface) endet mit einer Softmax-Schicht
+/// und liefert Wahrscheinlichkeiten; andere Exporte geben rohe Logits aus.
+/// Wer das verwechselt, bekommt plausible Zahlen mit falscher Skala — der
+/// Fehler, der dieses Feature ausgelöst hat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfidenceMode {
+    /// Der zweite Wert je Anker ist bereits eine Wahrscheinlichkeit.
+    Softmax,
+    /// Die beiden Werte sind rohe Logits; die Wahrscheinlichkeit folgt aus
+    /// ihrer Differenz.
+    Logits,
+}
+
+impl std::fmt::Display for ConfidenceMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Softmax => f.write_str("softmax"),
+            Self::Logits => f.write_str("logits"),
+        }
+    }
+}
+
 /// Erzeugt die Anker in der Reihenfolge, die das Modell erwartet.
 ///
 /// Reihenfolge: Ebene (Stride), dann Zeile, dann Spalte, dann Mindestgröße, dann
@@ -154,6 +179,7 @@ pub fn decode(
     anchors: &[Anchor],
     variance: [f32; 2],
     threshold: f32,
+    mode: ConfidenceMode,
 ) -> Result<Vec<Detection>, String> {
     if locations.len() != anchors.len() * 4 {
         return Err(format!(
@@ -172,7 +198,12 @@ pub fn decode(
 
     let mut found = Vec::new();
     for (index, anchor) in anchors.iter().enumerate() {
-        let confidence = face_probability(confidences[index * 2], confidences[index * 2 + 1]);
+        let confidence = match mode {
+            ConfidenceMode::Softmax => confidences[index * 2 + 1],
+            ConfidenceMode::Logits => {
+                face_probability(confidences[index * 2], confidences[index * 2 + 1])
+            }
+        };
         if confidence < threshold {
             continue;
         }
@@ -320,8 +351,15 @@ mod tests {
         confidences[1] = 20.0;
         // Alle übrigen Anker bleiben Hintergrund.
 
-        let found =
-            decode(&locations, &confidences, &anchors, config.variance, 0.5).expect("Dekodierung");
+        let found = decode(
+            &locations,
+            &confidences,
+            &anchors,
+            config.variance,
+            0.5,
+            ConfidenceMode::Logits,
+        )
+        .expect("Dekodierung");
 
         assert_eq!(found.len(), 1);
         assert!((found[0].confidence - 1.0).abs() < 1e-4);
@@ -333,8 +371,15 @@ mod tests {
         // Verschiebung um eine Ankerbreite nach rechts und Verdopplung.
         locations[0] = 10.0; // 10 * 0.1 * 2.0 = 2.0 Pixel
         locations[2] = (2.0_f32).ln() / 0.2; // exp(ln(2)) = 2
-        let found =
-            decode(&locations, &confidences, &anchors, config.variance, 0.5).expect("Dekodierung");
+        let found = decode(
+            &locations,
+            &confidences,
+            &anchors,
+            config.variance,
+            0.5,
+            ConfidenceMode::Logits,
+        )
+        .expect("Dekodierung");
         assert!(
             (found[0].area.x - 4.0).abs() < 1e-3,
             "Mittelpunkt 6, Breite 4, also x=4"
@@ -352,12 +397,26 @@ mod tests {
         // Logit-Differenz 0 → Wahrscheinlichkeit 0.5.
         confidences[1] = 0.0;
 
-        let below =
-            decode(&locations, &confidences, &anchors, config.variance, 0.6).expect("Dekodierung");
+        let below = decode(
+            &locations,
+            &confidences,
+            &anchors,
+            config.variance,
+            0.6,
+            ConfidenceMode::Logits,
+        )
+        .expect("Dekodierung");
         assert_eq!(below.len(), 0);
 
-        let above =
-            decode(&locations, &confidences, &anchors, config.variance, 0.4).expect("Dekodierung");
+        let above = decode(
+            &locations,
+            &confidences,
+            &anchors,
+            config.variance,
+            0.4,
+            ConfidenceMode::Logits,
+        )
+        .expect("Dekodierung");
         assert_eq!(above.len(), 1);
         assert!((above[0].confidence - 0.5).abs() < 1e-6);
     }
@@ -374,7 +433,8 @@ mod tests {
                 &vec![0.0; 42 * 2],
                 &anchors,
                 config.variance,
-                0.5
+                0.5,
+                ConfidenceMode::Logits
             )
             .is_err()
         );
@@ -384,9 +444,93 @@ mod tests {
                 &[0.0; 3],
                 &anchors,
                 config.variance,
-                0.5
+                0.5,
+                ConfidenceMode::Logits
             )
             .is_err()
+        );
+    }
+
+    // detector-accuracy AC-1: Eine Softmax-Ausgabe wird unverändert als
+    // Wahrscheinlichkeit übernommen; rohe Logits werden über die Differenz
+    // gerechnet. Beide Wege liefern dieselbe Box, aber verschiedene Zahlen.
+    #[test]
+    fn confidence_mode_decides_how_the_second_value_is_read() {
+        let config = fixture_config();
+        let anchors = anchors(32, 32, &config);
+        let locations = vec![0.0_f32; anchors.len() * 4];
+
+        // Softmax: Der Gesichtswert ist bereits eine Wahrscheinlichkeit.
+        let mut softmax = background_logits(anchors.len());
+        softmax[1] = 0.97;
+        let from_softmax = decode(
+            &locations,
+            &softmax,
+            &anchors,
+            config.variance,
+            0.5,
+            ConfidenceMode::Softmax,
+        )
+        .expect("Dekodierung");
+        assert_eq!(from_softmax.len(), 1);
+        assert!((from_softmax[0].confidence - 0.97).abs() < 1e-6);
+
+        // Dieselben Zahlen als Logits gelesen ergeben etwas anderes:
+        // sigmoid(0.97 - 0) = 0.725. Genau dieser Wert stand als 0,73 in der
+        // Datenbank, als die Auslegung noch falsch war.
+        let from_logits = decode(
+            &locations,
+            &softmax,
+            &anchors,
+            config.variance,
+            0.5,
+            ConfidenceMode::Logits,
+        )
+        .expect("Dekodierung");
+        assert_eq!(from_logits.len(), 1);
+        assert!(
+            (from_logits[0].confidence - 0.725).abs() < 0.01,
+            "{}",
+            from_logits[0].confidence
+        );
+    }
+
+    // detector-accuracy AC-1: Eine Softmax-Ausgabe mit Werten nahe 1 darf den
+    // Schwellwert nicht verfehlen. Mit der Logits-Formel wäre genau das der
+    // Fehler, der als 0,73 in der Datenbank landete.
+    #[test]
+    fn softmax_mode_passes_a_threshold_that_logits_mode_would_miss() {
+        let config = fixture_config();
+        let anchors = anchors(32, 32, &config);
+        let locations = vec![0.0_f32; anchors.len() * 4];
+        let mut softmax = background_logits(anchors.len());
+        softmax[1] = 0.99;
+        softmax[0] = 0.01;
+
+        let softmax_hits = decode(
+            &locations,
+            &softmax,
+            &anchors,
+            config.variance,
+            0.9,
+            ConfidenceMode::Softmax,
+        )
+        .expect("Dekodierung");
+        assert_eq!(softmax_hits.len(), 1);
+
+        let logits_hits = decode(
+            &locations,
+            &softmax,
+            &anchors,
+            config.variance,
+            0.9,
+            ConfidenceMode::Logits,
+        )
+        .expect("Dekodierung");
+        assert_eq!(
+            logits_hits.len(),
+            0,
+            "Die Logits-Formel darf hier nichts finden; sonst prüft der Test nicht, was er soll"
         );
     }
 
@@ -428,8 +572,15 @@ mod tests {
         confidences[1] = 20.0;
         confidences[3] = 10.0;
 
-        let found =
-            decode(&locations, &confidences, &anchors, config.variance, 0.5).expect("Dekodierung");
+        let found = decode(
+            &locations,
+            &confidences,
+            &anchors,
+            config.variance,
+            0.5,
+            ConfidenceMode::Logits,
+        )
+        .expect("Dekodierung");
         assert_eq!(found.len(), 2);
         assert_eq!(non_maximum_suppression(found, 0.4, 100).len(), 2);
     }
