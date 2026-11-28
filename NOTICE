@@ -67,6 +67,27 @@ Linien mit unterschiedlichen Bedingungen:
 Für ArcFace gilt dieselbe Frage; sie entscheidet sich beim Feature
 `face-embedding`.
 
+### Annahmen über ein Modell
+
+Die Voreinstellungen in `[detector]` beschreiben die Referenzfamilie
+(`biubug6/Pytorch_Retinaface`): 640 Pixel, BGR, Mittelwert `[104, 117, 123]`,
+Softmax-Ausgabe, Anker mit Strides 8/16/32 und Mindestgrößen
+`[[16,32],[64,128],[256,512]]`. Ein Modell aus einer anderen Linie braucht
+andere Werte, aber keinen anderen Code.
+
+Zwei Angaben sind leicht zu übersehen und verfälschen die Zahlen, ohne einen
+Fehler zu melden:
+
+- **`confidence`** — `softmax`, wenn die Ausgabe Wahrscheinlichkeiten enthält
+  (Summe je Anker gleich 1), `logits`, wenn sie rohe Werte enthält. Mit der
+  falschen Wahl landen Zuversichten um 0,7 statt 0,99 im Bestand; ein
+  Schwellwert über 0,73 findet dann nichts.
+- **`channel_order`** — `bgr` oder `rgb`. Der Mittelwert `mean` gilt in
+  derselben Reihenfolge, nicht in RGB.
+
+Beides steht ausführlich in `README.md` und in der Tech Spec
+`docs/design/detector-accuracy.md`.
+
 **Pflicht für Nutzer:** Wer ein Modell einsetzt, prüft dessen Lizenz selbst.
 Diese Datei nennt nur, was bekannt ist, und trifft keine Aussage über Modelle,
 die hier nicht genannt sind.
