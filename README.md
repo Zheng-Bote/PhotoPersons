@@ -134,6 +134,21 @@ Zwei Verfahren stehen zur Wahl:
 - `dbscan` — dichtebasiert mit festem Radius `threshold`. Einfacher, aber der
   Radius muss zur Datenlage passen.
 
+**Kleine Bestände laufen automatisch mit `dbscan`.** Unterhalb von
+`hdbscan_min_faces` (Vorgabe 200) ist die Dichtehierarchie zu dünn: Auf einem
+gemessenen Bestand mit 20 Gesichtern erzeugte HDBSCAN in jeder Einstellung
+Gruppen, die zwei Personen zusammenwarfen — darunter zwei Gesichter **aus
+demselben Foto**. DBSCAN lieferte dort vier stabile Gruppen ohne eine einzige
+falsche Zusammenführung.
+
+Der Rückfall ist nicht still. Die Ausgabe sagt es:
+
+```text
+verfahren:   dbscan (angefordert hdbscan, zu wenige gesichter für eine stabile hierarchie)
+```
+
+Wer HDBSCAN auch bei wenigen Gesichtern will, setzt `hdbscan_min_faces = 0`.
+
 Ein Lauf clustert den ganzen Bestand neu und ersetzt die vorherigen Gruppen.
 
 **Ein Modell wird nicht mitgeliefert.** Es muss als ONNX-Datei vorliegen, und
@@ -176,6 +191,7 @@ method = "hdbscan"        # hdbscan | dbscan
 threshold = 0.45          # Kosinusabstand; nur bei dbscan als Radius
 min_points = 3
 min_cluster_size = 3
+hdbscan_min_faces = 200   # darunter läuft dbscan; 0 = kein Rückfall
 
 [embedding]
 size = 112

@@ -31,11 +31,16 @@ use crate::embedding::Embedding;
 /// „dicht" heißt: DBSCAN braucht einen absoluten Radius, HDBSCAN misst relativ
 /// zur Umgebung. Das Agglomerative-Verfahren aus `data/prompt.md` ist optional
 /// und nicht umgesetzt.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Method {
     /// Dichtebasiert mit festem Radius.
     Dbscan,
     /// Dichtebasiert mit variabler Dichte.
+    ///
+    /// Das ist die Vorgabe: Auf größeren Beständen braucht es keinen Radius,
+    /// der zur Datenlage passen muss. Für kleine Bestände greift der Rückfall
+    /// in [`effective_method`].
+    #[default]
     Hdbscan,
 }
 
@@ -44,6 +49,36 @@ impl std::fmt::Display for Method {
         match self {
             Self::Dbscan => f.write_str("dbscan"),
             Self::Hdbscan => f.write_str("hdbscan"),
+        }
+    }
+}
+
+/// Entscheidet, welches Verfahren tatsächlich läuft.
+///
+/// HDBSCAN leitet die Dichte aus den Daten ab. Bei wenigen Punkten ist die
+/// Hierarchie zu dünn: Die Einzelverknüpfung springt über eine Brücke zwischen
+/// zwei Gruppen, und Gesichter, die nachweislich verschiedene Personen zeigen,
+/// landen in einer Gruppe. Gemessen auf 20 echten Gesichtern
+/// (`docs/notes/measurement-2026-11-28.md`): HDBSCAN erzeugte in jeder
+/// geprüften Einstellung falsche Gruppen, DBSCAN keine.
+///
+/// Deshalb fällt HDBSCAN unterhalb von `min_faces` auf DBSCAN zurück. `0`
+/// schaltet den Rückfall ab — dann läuft HDBSCAN auch bei kleinen Beständen,
+/// und wer das will, hat den Befund bewusst verworfen.
+///
+/// Die Entscheidung ist absichtlich eine reine Funktion: Sie hängt von drei
+/// Zahlen ab und von nichts sonst, und damit lässt sich prüfen, was an den
+/// Grenzen passiert.
+#[must_use]
+pub const fn effective_method(requested: Method, faces: usize, min_faces: usize) -> Method {
+    match requested {
+        Method::Dbscan => Method::Dbscan,
+        Method::Hdbscan => {
+            if min_faces > 0 && faces < min_faces {
+                Method::Dbscan
+            } else {
+                Method::Hdbscan
+            }
         }
     }
 }
@@ -856,6 +891,43 @@ mod tests {
             .expect("zweiter Lauf");
 
         assert_eq!(first, second);
+    }
+
+    // clustering-fallback AC-1: Die Entscheidung liegt an der Grenze genau
+    // dort, wo sie soll: unter der Mindestzahl DBSCAN, ab der Mindestzahl
+    // HDBSCAN. Beide Seiten des Grenzwerts sind geprüft.
+    #[test]
+    fn fallback_applies_below_the_minimum() {
+        let minimum = 200;
+        assert_eq!(
+            effective_method(Method::Hdbscan, minimum - 1, minimum),
+            Method::Dbscan
+        );
+        assert_eq!(
+            effective_method(Method::Hdbscan, minimum, minimum),
+            Method::Hdbscan
+        );
+        assert_eq!(
+            effective_method(Method::Hdbscan, minimum + 1, minimum),
+            Method::Hdbscan
+        );
+    }
+
+    // clustering-fallback AC-2: Null schaltet den Rückfall ab — auch bei
+    // einem einzelnen Gesicht bleibt es bei HDBSCAN.
+    #[test]
+    fn zero_minimum_disables_the_fallback() {
+        assert_eq!(effective_method(Method::Hdbscan, 0, 0), Method::Hdbscan);
+        assert_eq!(effective_method(Method::Hdbscan, 1, 0), Method::Hdbscan);
+    }
+
+    // clustering-fallback AC-4: Ein angefordertes DBSCAN bleibt DBSCAN,
+    // unabhängig von der Datenmenge.
+    #[test]
+    fn dbscan_is_never_redirected() {
+        for faces in [0, 1, 199, 200, 100_000] {
+            assert_eq!(effective_method(Method::Dbscan, faces, 200), Method::Dbscan);
+        }
     }
 
     // face-clustering AC-2: Ein leerer Bestand ergibt keine Gruppen und keinen

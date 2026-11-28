@@ -182,3 +182,60 @@ fn invalid_threshold_is_rejected() {
     let message = stderr(&output);
     assert!(message.contains("clustering.threshold"), "{message}");
 }
+
+// clustering-fallback AC-3: Die Ausgabe nennt das Verfahren; greift der
+// Rückfall, steht der Grund dabei. Zwei Gesichter liegen unter der Vorgabe
+// von 200, also läuft DBSCAN.
+#[test]
+fn output_names_the_effective_method() {
+    let (_dir, config) = prepared("hdbscan");
+    let config_path = config.to_str().expect("Pfad");
+
+    let output = run(&["--config", config_path, "cluster"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+
+    let text = stdout(&output);
+    assert!(text.contains("verfahren:"), "{text}");
+    assert!(
+        text.contains("dbscan"),
+        "Rückfall muss sichtbar sein: {text}"
+    );
+    assert!(
+        text.contains("hdbscan"),
+        "das angeforderte Verfahren muss genannt sein: {text}"
+    );
+    assert!(text.contains("gesichter"), "{text}");
+}
+
+// clustering-fallback AC-2: Mit hdbscan_min_faces = 0 läuft HDBSCAN auch bei
+// zwei Gesichtern; die Ausgabe nennt nur das Verfahren, keinen Rückfall.
+#[test]
+fn zero_minimum_reports_plain_hdbscan() {
+    let dir = tempfile::tempdir().expect("Tempverzeichnis");
+    let config = config_in(dir.path(), "hdbscan");
+    let original = std::fs::read_to_string(&config).expect("Konfiguration");
+    std::fs::write(&config, format!("{original}hdbscan_min_faces = 0\n")).expect("Konfiguration");
+
+    write_png(dir.path(), "bilder/eins.png", 0);
+    write_png(dir.path(), "bilder/zwei.png", 6);
+    let root = dir.path().join("bilder").to_string_lossy().into_owned();
+    let config_path = config.to_str().expect("Pfad");
+
+    for step in ["scan", "detect", "embed"] {
+        let output = if step == "scan" {
+            run(&["--config", config_path, "scan", &root])
+        } else {
+            run(&["--config", config_path, step])
+        };
+        assert!(output.status.success(), "{step}: {}", stderr(&output));
+    }
+
+    let output = run(&["--config", config_path, "cluster"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = stdout(&output);
+    assert!(text.contains("verfahren:   hdbscan"), "{text}");
+    assert!(
+        !text.contains("angefordert"),
+        "kein Rückfall erwartet: {text}"
+    );
+}
