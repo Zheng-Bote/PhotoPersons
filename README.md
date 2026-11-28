@@ -181,4 +181,10 @@ Präzedenz stehen in [`AGENTS.md`](AGENTS.md). Gearbeitet wird auf
 
 ## Lizenz
 
-MIT oder Apache-2.0, nach Wahl des Nutzers.
+Apache-2.0; der Text liegt in [`LICENSE`](LICENSE). Bestandteile Dritter und die
+Herkunft der Modelle stehen in [`NOTICE`](NOTICE).
+
+Das Werkzeug ist für nicht-kommerzielle Nutzung vorgesehen. Diese Angabe
+bestimmt die Wahl der Modelle, nicht die Lizenz des Codes: Die verbreiteten
+RetinaFace-Gewichte aus `deepinsight/insightface` sind auf Forschung
+beschränkt, die aus `biubug6/Pytorch_Retinaface` stehen unter MIT.

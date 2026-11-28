@@ -102,3 +102,92 @@ fn readme_names_the_minimum_macos() {
         "README nennt den Grund nicht"
     );
 }
+
+/// Alle Lizenzangaben aus `cargo metadata`, ohne JSON-Abhängigkeit.
+///
+/// Die Suche nach `"license":"` ist bewusst grob: Lizenzangaben enthalten keine
+/// Anführungszeichen, und eine neue Abhängigkeit mit exotischer Schreibweise
+/// fiele höchstens aus der Prüfung heraus — sie führte nicht zu einem falschen
+/// Befund.
+fn declared_licenses() -> Vec<String> {
+    let output = Command::new(env!("CARGO"))
+        .args(["metadata", "--format-version", "1"])
+        .current_dir(workspace_root())
+        .output()
+        .expect("cargo metadata ausführbar");
+    assert!(output.status.success(), "cargo metadata scheitert");
+
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut licenses = Vec::new();
+    let mut rest = text.as_ref();
+    while let Some(start) = rest.find("\"license\":\"") {
+        let tail = &rest[start + "\"license\":\"".len()..];
+        if let Some(end) = tail.find('"') {
+            licenses.push(tail[..end].to_owned());
+            rest = &tail[end..];
+        } else {
+            break;
+        }
+    }
+    licenses
+}
+
+// release-build-fix AC-3 / constitution.md Strikte Regeln 9: Keine
+// Abhängigkeit steht ausschließlich unter einer GPL. Eine Lizenz, die GPL nur
+// als eine von mehreren Optionen nennt, ist zulässig — gewählt wird dann die
+// permissive Variante.
+#[test]
+fn no_dependency_is_gpl_only() {
+    let mut offenders = Vec::new();
+    for license in declared_licenses() {
+        let upper = license.to_uppercase();
+        if !upper.contains("GPL") {
+            continue;
+        }
+        let has_permissive_alternative = upper.contains("MIT")
+            || upper.contains("APACHE")
+            || upper.contains("BSD")
+            || upper.contains("MOZILLA");
+        if !has_permissive_alternative {
+            offenders.push(license);
+        }
+    }
+    offenders.sort();
+    offenders.dedup();
+    assert!(
+        offenders.is_empty(),
+        "Abhängigkeiten ohne permissive Lizenzoption: {offenders:?}"
+    );
+}
+
+// constitution.md Strikte Regeln 9 / Lizenzhinweise: Die NOTICE-Datei nennt die
+// ausgelieferten Laufzeitbestandteile und die Herkunft der Modelle.
+#[test]
+fn notice_covers_third_party_components() {
+    let notice = std::fs::read_to_string(workspace_root().join("NOTICE")).expect("NOTICE lesbar");
+
+    for required in [
+        "ONNX Runtime",
+        "SQLite",
+        "Apache License 2.0",
+        "Modellgewichte",
+        "insightface",
+        "biubug6",
+        "third-party:begin",
+    ] {
+        assert!(notice.contains(required), "NOTICE nennt `{required}` nicht");
+    }
+
+    let appendix = notice
+        .split("third-party:begin")
+        .nth(1)
+        .expect("Anhang vorhanden");
+    let listed = appendix
+        .lines()
+        .filter(|line| line.starts_with("- `"))
+        .count();
+    assert!(
+        listed > 150,
+        "Der Anhang der NOTICE listet nur {listed} Pakete; `tools/third-party-list.py --write` ausführen"
+    );
+}
