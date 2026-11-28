@@ -1,0 +1,294 @@
+//! Tests des Anwendungsfalls „gruppieren“.
+//!
+//! Bestand ist ein Testdoppel: Der Test prüft, was der Dienst mit den Vektoren
+//! tut — welche Verfahren er wählt, was er speichert und wie er zählt. Die
+//! Verfahren selbst sind im Kern gegen synthetische Daten geprüft.
+
+use std::sync::Mutex;
+
+use photopersons_application::{ClusterService, ClusterSummary};
+use photopersons_domain::{
+    ClusterId, ClusterSettings, ClusterStore, Embedding, FaceId, Method, ModelName, StorageError,
+    StoredCluster,
+};
+
+/// Bestand mit vorgegebenen Vektoren; merkt sich die gespeicherten Gruppen.
+#[derive(Debug, Default)]
+struct FakeStore {
+    vectors: Vec<(FaceId, Embedding)>,
+    stored: Mutex<Vec<(String, Vec<Vec<FaceId>>)>>,
+}
+
+impl FakeStore {
+    fn with_clusters(clusters: Vec<Vec<Vec<f32>>>) -> Self {
+        let model = ModelName::new("arcface.onnx").expect("Modell");
+        let mut vectors = Vec::new();
+        let mut face = 0_u64;
+        for cluster in clusters {
+            for values in cluster {
+                face += 1;
+                let mut full = values;
+                full.resize(photopersons_domain::EMBEDDING_DIMENSIONS, 0.0);
+                let embedding = Embedding::normalized(full, model.clone()).expect("Vektor");
+                vectors.push((FaceId::new(face), embedding));
+            }
+        }
+        Self {
+            vectors,
+            stored: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl ClusterStore for FakeStore {
+    fn embeddings_for_clustering(
+        &self,
+        _model: &ModelName,
+    ) -> Result<Vec<(FaceId, Embedding)>, StorageError> {
+        Ok(self.vectors.clone())
+    }
+
+    fn replace_clusters(
+        &self,
+        _model: &ModelName,
+        method: &str,
+        clusters: &[Vec<FaceId>],
+    ) -> Result<(), StorageError> {
+        let mut stored = self.stored.lock().expect("Sperre");
+        stored.clear();
+        stored.push((method.to_owned(), clusters.to_vec()));
+        Ok(())
+    }
+
+    fn clusters(&self, _model: &ModelName) -> Result<Vec<StoredCluster>, StorageError> {
+        Ok(self
+            .stored
+            .lock()
+            .expect("Sperre")
+            .first()
+            .map(|(_, clusters)| {
+                clusters
+                    .iter()
+                    .enumerate()
+                    .map(|(index, faces)| StoredCluster {
+                        id: ClusterId::new(index as u64 + 1),
+                        faces: faces.clone(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+}
+
+fn model() -> ModelName {
+    ModelName::new("arcface.onnx").expect("Modell")
+}
+
+/// Zwei klar getrennte Gruppen zu je drei Punkten.
+fn two_groups() -> FakeStore {
+    FakeStore::with_clusters(vec![
+        vec![vec![1.0, 0.0], vec![1.0, 0.05], vec![1.0, 0.10]],
+        vec![vec![0.0, 1.0], vec![0.05, 1.0], vec![0.10, 1.0]],
+    ])
+}
+
+// face-clustering AC-7: Der Lauf speichert die Gruppen; ein zweiter Lauf
+// ersetzt sie, statt Einträge anzuhängen.
+#[test]
+fn run_stores_groups_and_replaces_on_second_run() {
+    let model = model();
+    let store = two_groups();
+    let service = ClusterService::new(
+        &store,
+        &model,
+        Method::Dbscan,
+        0.10,
+        ClusterSettings::default(),
+    );
+
+    let first = service.run().expect("erster Lauf");
+    assert_eq!(first.faces, 6);
+    assert_eq!(first.groups, 2);
+    assert_eq!(first.largest, 3);
+    assert_eq!(first.noise, 0);
+    assert!(first.is_consistent());
+
+    // Zweiter Lauf: Es bleibt bei einem gespeicherten Ergebnis.
+    let second = service.run().expect("zweiter Lauf");
+    assert_eq!(second.groups, 2);
+    let stored = store.stored.lock().expect("Sperre");
+    assert_eq!(stored.len(), 1, "ein Lauf ersetzt, er hängt nicht an");
+    assert_eq!(stored[0].0, "dbscan");
+    assert_eq!(stored[0].1.len(), 2);
+}
+
+// face-clustering AC-7: Die gespeicherten Gruppen tragen die Kennungen der
+// Gesichter, nicht ihre Position im Vektorarray — sonst zeigte die Gruppe nach
+// einer Änderung am Bestand auf die falschen Gesichter.
+#[test]
+fn stored_groups_carry_face_ids() {
+    let model = model();
+    let store = two_groups();
+    ClusterService::new(
+        &store,
+        &model,
+        Method::Dbscan,
+        0.2,
+        ClusterSettings::default(),
+    )
+    .run()
+    .expect("Lauf");
+
+    let clusters = store.clusters(&model).expect("Gruppen");
+    assert_eq!(clusters.len(), 2);
+    let mut all: Vec<FaceId> = clusters.iter().flat_map(|c| c.faces.clone()).collect();
+    all.sort_unstable();
+    assert_eq!(
+        all,
+        vec![
+            FaceId::new(1),
+            FaceId::new(2),
+            FaceId::new(3),
+            FaceId::new(4),
+            FaceId::new(5),
+            FaceId::new(6),
+        ]
+    );
+}
+
+// face-clustering AC-7: Die größte Gruppe wird zuerst gespeichert — beim
+// Ansehen steht sie damit vorn.
+#[test]
+fn largest_group_comes_first() {
+    let model = model();
+    let store = FakeStore::with_clusters(vec![
+        // Kleine Gruppe zuerst, große danach.
+        vec![vec![0.0, 1.0], vec![0.05, 1.0], vec![0.10, 1.0]],
+        vec![
+            vec![1.0, 0.0],
+            vec![1.0, 0.04],
+            vec![1.0, 0.08],
+            vec![1.0, 0.12],
+        ],
+    ]);
+    ClusterService::new(
+        &store,
+        &model,
+        Method::Dbscan,
+        0.10,
+        ClusterSettings::default(),
+    )
+    .run()
+    .expect("Lauf");
+
+    let clusters = store.clusters(&model).expect("Gruppen");
+    assert_eq!(clusters.first().map(StoredCluster::size), Some(4));
+}
+
+// face-clustering AC-8: Die Zusammenfassung nennt Gesichter, Gruppen, größte
+// Gruppe und Rauschen; Rauschen wird nicht in eine Gruppe gedrückt.
+#[test]
+fn summary_counts_noise_separately() {
+    let model = model();
+    let store = FakeStore::with_clusters(vec![
+        vec![vec![1.0, 0.0], vec![1.0, 0.04], vec![1.0, 0.08]],
+        // Ein einzelner Punkt weit weg.
+        vec![vec![0.0, 0.0, 1.0]],
+    ]);
+    let summary = ClusterService::new(
+        &store,
+        &model,
+        Method::Dbscan,
+        0.10,
+        ClusterSettings::default(),
+    )
+    .run()
+    .expect("Lauf");
+
+    assert_eq!(summary.faces, 4);
+    assert_eq!(summary.groups, 1);
+    assert_eq!(summary.largest, 3);
+    assert_eq!(summary.noise, 1);
+}
+
+// face-clustering AC-8: Ohne Vektoren meldet der Lauf Nullen und speichert
+// nichts — kein Fehler, keine leere Gruppe.
+#[test]
+fn empty_store_yields_empty_summary() {
+    let model = model();
+    let store = FakeStore::default();
+    let summary = ClusterService::new(
+        &store,
+        &model,
+        Method::Dbscan,
+        0.10,
+        ClusterSettings::default(),
+    )
+    .run()
+    .expect("Lauf");
+
+    assert_eq!(summary, ClusterSummary::default());
+    assert!(store.stored.lock().expect("Sperre").is_empty());
+}
+
+// face-clustering AC-6: Ein unbrauchbarer Schwellwert wird gemeldet, statt
+// stillschweigend alles in eine Gruppe zu legen.
+#[test]
+fn invalid_threshold_is_reported() {
+    let model = model();
+    let store = two_groups();
+    let error = ClusterService::new(
+        &store,
+        &model,
+        Method::Dbscan,
+        0.0,
+        ClusterSettings::default(),
+    )
+    .run()
+    .expect_err("Radius null");
+
+    assert!(error.to_string().contains("Radius"), "{error}");
+}
+
+// face-clustering AC-6: Das gewählte Verfahren wird gespeichert, und HDBSCAN
+// läuft ohne Schwellwert — es leitet die Dichte aus den Daten ab.
+#[test]
+fn hdbscan_runs_without_threshold() {
+    let model = model();
+    // Ungleichmäßige Abstände innerhalb der Gruppen, damit die Hierarchie
+    // Stufen hat; gleichmäßige Abstände sind für HDBSCAN ein Sonderfall.
+    let steps = [0.0_f32, 0.02, 0.05, 0.09, 0.14, 0.20];
+    let mut clusters = Vec::new();
+    for center in [0.0_f32, std::f32::consts::PI] {
+        let group: Vec<Vec<f32>> = steps
+            .iter()
+            .map(|step| {
+                let angle = center + step;
+                vec![angle.cos(), angle.sin()]
+            })
+            .collect();
+        clusters.push(group);
+    }
+    let store = FakeStore::with_clusters(clusters);
+
+    let summary = ClusterService::new(
+        &store,
+        &model,
+        Method::Hdbscan,
+        // Der Schwellwert wird von HDBSCAN nicht benutzt; ein Wert außerhalb
+        // des gültigen Bereichs wäre trotzdem ein Konfigurationsfehler.
+        0.45,
+        ClusterSettings::default(),
+    )
+    .run()
+    .expect("Lauf");
+
+    assert_eq!(summary.faces, 12);
+    assert_eq!(summary.groups, 2, "HDBSCAN muss beide Gruppen finden");
+    assert_eq!(summary.noise, 0);
+    assert_eq!(
+        store.stored.lock().expect("Sperre")[0].0,
+        "hdbscan",
+        "das Verfahren wird mitgespeichert"
+    );
+}

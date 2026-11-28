@@ -46,6 +46,10 @@ id_type!(
     /// Kennung eines erkannten Gesichts.
     FaceId
 );
+id_type!(
+    /// Kennung einer Gruppe ähnlicher Gesichter.
+    ClusterId
+);
 
 #[cfg(test)]
 mod tests {

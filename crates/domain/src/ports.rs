@@ -10,7 +10,7 @@ use crate::embedding::{Embedding, ModelName};
 use crate::error::{StorageError, VisionError};
 use crate::face::{FaceToEmbed, PhotoToProcess, StoredFace};
 use crate::geometry::{FaceBox, Landmarks};
-use crate::ids::{FaceId, PhotoId};
+use crate::ids::{ClusterId, FaceId, PhotoId};
 use crate::photo::Sha256Digest;
 use crate::scan::{ScanError, SourceFile, StoredFile};
 
@@ -408,6 +408,63 @@ impl EmbeddingScope {
     pub fn total(&self) -> u64 {
         u64::try_from(self.pending.len()).unwrap_or(u64::MAX) + self.skipped + self.no_landmarks
     }
+}
+
+/// Eine gespeicherte Gruppe ähnlicher Gesichter.
+///
+/// Gruppiert, aber unbenannt: Welche Person dahintersteckt, entscheidet
+/// `person-assignment`. Die Größe steht hier, weil sie die einzige Auskunft
+/// ist, nach der man eine Gruppe sinnvoll ansehen kann.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredCluster {
+    /// Kennung der Gruppe.
+    pub id: ClusterId,
+    /// Gesichter in dieser Gruppe, aufsteigend nach Kennung.
+    pub faces: Vec<FaceId>,
+}
+
+impl StoredCluster {
+    /// Anzahl der Gesichter in der Gruppe.
+    #[must_use]
+    pub fn size(&self) -> usize {
+        self.faces.len()
+    }
+}
+
+/// Ablage von Gruppierungen.
+///
+/// Ein Lauf ersetzt die Gruppierung eines Modells vollständig: Eine Gruppe ist
+/// ein Ergebnis über *alle* Gesichter, nicht eine Eigenschaft des einzelnen
+/// Gesichts. Ein inkrementelles Nachführen wäre ein eigener Schritt.
+pub trait ClusterStore: Send + Sync {
+    /// Alle Vektoren eines Modells, mit der Kennung ihres Gesichts.
+    ///
+    /// # Errors
+    ///
+    /// Liefert [`StorageError::Unavailable`], wenn der Speicher nicht erreichbar ist.
+    fn embeddings_for_clustering(
+        &self,
+        model: &ModelName,
+    ) -> Result<Vec<(FaceId, Embedding)>, StorageError>;
+
+    /// Ersetzt die Gruppierung eines Modells.
+    ///
+    /// # Errors
+    ///
+    /// Liefert [`StorageError::Unavailable`], wenn der Speicher nicht erreichbar ist.
+    fn replace_clusters(
+        &self,
+        model: &ModelName,
+        method: &str,
+        clusters: &[Vec<FaceId>],
+    ) -> Result<(), StorageError>;
+
+    /// Die gespeicherten Gruppen eines Modells, absteigend nach Größe.
+    ///
+    /// # Errors
+    ///
+    /// Liefert [`StorageError::Unavailable`], wenn der Speicher nicht erreichbar ist.
+    fn clusters(&self, model: &ModelName) -> Result<Vec<StoredCluster>, StorageError>;
 }
 
 #[cfg(test)]

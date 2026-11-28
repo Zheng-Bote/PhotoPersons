@@ -6,6 +6,7 @@
 //! Inferenz-Laufzeit. Wer hier eine solche Abhängigkeit hinzufügt, bricht die
 //! Schichtung aus `constitution.md` (Architektur 1 und 2).
 
+pub mod cluster;
 pub mod embedding;
 pub mod error;
 pub mod face;
@@ -15,14 +16,16 @@ pub mod photo;
 pub mod ports;
 pub mod scan;
 
+pub use cluster::{ClusterSettings, Labels, Method, cosine_distance, dbscan, hdbscan};
 pub use embedding::{EMBEDDING_DIMENSIONS, Embedding, ModelName};
 pub use error::{DomainError, StorageError, VisionError};
 pub use face::{FaceToEmbed, PhotoToProcess, StoredFace};
 pub use geometry::{FaceBox, Landmark, Landmarks};
-pub use ids::{FaceId, PersonId, PhotoId};
+pub use ids::{ClusterId, FaceId, PersonId, PhotoId};
 pub use photo::{PhotoPath, Sha256Digest};
 pub use ports::{
-    DetectedFace, EmbeddingScope, EmbeddingStore, FaceDetector, FaceEmbedder, FaceStore,
-    HashOutcome, ImageFormat, ImageLoader, ImageRef, PhotoRepository, PhotoSource,
+    ClusterStore, DetectedFace, EmbeddingScope, EmbeddingStore, FaceDetector, FaceEmbedder,
+    FaceStore, HashOutcome, ImageFormat, ImageLoader, ImageRef, PhotoRepository, PhotoSource,
+    StoredCluster,
 };
 pub use scan::{ScanError, SourceFile, StoredFile};

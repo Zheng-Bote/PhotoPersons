@@ -89,6 +89,25 @@ impl Config {
             ));
         }
 
+        if !(0.0..=2.0).contains(&self.clustering.threshold) {
+            return Err(invalid(
+                "clustering.threshold",
+                "Der Kosinusabstand liegt zwischen 0.0 und 2.0.",
+            ));
+        }
+        if self.clustering.min_points == 0 {
+            return Err(invalid(
+                "clustering.min_points",
+                "Die Mindestzahl muss größer als null sein.",
+            ));
+        }
+        if self.clustering.min_cluster_size < 2 {
+            return Err(invalid(
+                "clustering.min_cluster_size",
+                "Eine Gruppe braucht mindestens zwei Gesichter.",
+            ));
+        }
+
         // Detektor: Ein Schwellwert außerhalb 0..1 findet entweder alles oder
         // nichts, eine Streuung von null erzeugt NaN-Tensoren — beides fällt
         // sonst erst im Betrieb auf.
@@ -373,8 +392,15 @@ pub struct Metadata {
 pub struct Clustering {
     /// Verfahren der Gruppierung.
     pub method: Method,
-    /// Abstandsschwelle; Vektoren darüber gelten als verschieden.
+    /// Kosinusabstand, bis zu dem zwei Gesichter als Nachbarn gelten.
+    ///
+    /// Wirkt nur bei `dbscan` als fester Radius. HDBSCAN leitet die Dichte aus
+    /// den Daten ab und braucht ihn nicht.
     pub threshold: f32,
+    /// Punkte, die eine Nachbarschaft braucht (sich selbst eingeschlossen).
+    pub min_points: usize,
+    /// Kleinste zulässige Gruppengröße bei HDBSCAN.
+    pub min_cluster_size: usize,
 }
 
 impl Default for Clustering {
@@ -382,20 +408,25 @@ impl Default for Clustering {
         Self {
             method: Method::Hdbscan,
             threshold: 0.45,
+            min_points: 3,
+            min_cluster_size: 3,
         }
     }
 }
 
 /// Unterstützte Gruppierungsverfahren.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+///
+/// Agglomeratives Clustering steht in `data/prompt.md` als optional; es ist
+/// nicht umgesetzt und deshalb auch nicht wählbar. Ein Konfigurationswert, den
+/// das Programm nicht kennt, ist ein Fehler — kein stiller Rückfall.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Method {
     /// HDBSCAN, dichtebasiert mit variabler Dichte.
+    #[default]
     Hdbscan,
     /// DBSCAN, dichtebasiert mit fester Dichte.
     Dbscan,
-    /// Agglomerativ, hierarchisch.
-    Agglomerative,
 }
 
 impl fmt::Display for Method {
@@ -403,7 +434,6 @@ impl fmt::Display for Method {
         let name = match self {
             Self::Hdbscan => "hdbscan",
             Self::Dbscan => "dbscan",
-            Self::Agglomerative => "agglomerative",
         };
         f.write_str(name)
     }
@@ -639,6 +669,42 @@ channel_order = "ycbcr"
             assert!(message.contains(field), "{name}: {message}");
             let _ = fs::remove_file(path);
         }
+    }
+
+    // face-clustering AC-6: Verfahren und Mindestgrößen kommen aus der
+    // Konfiguration — nicht aus stillen Vorgaben im Code.
+    #[test]
+    fn clustering_parameters_are_read_from_the_file() {
+        let path = temp_file(
+            "clustering",
+            "[clustering]\nmethod = \"dbscan\"\nthreshold = 0.3\nmin_points = 2\nmin_cluster_size = 4\n",
+        );
+        let config = Config::load(&path).expect("gültige Konfiguration");
+        assert_eq!(config.clustering.method, Method::Dbscan);
+        assert!((config.clustering.threshold - 0.3).abs() < 1e-6);
+        assert_eq!(config.clustering.min_points, 2);
+        assert_eq!(config.clustering.min_cluster_size, 4);
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn clustering_defaults_are_usable() {
+        let config = Config::default();
+        assert_eq!(config.clustering.method, Method::Hdbscan);
+        assert_eq!(config.clustering.min_points, 3);
+        assert_eq!(config.clustering.min_cluster_size, 3);
+    }
+
+    #[test]
+    fn unknown_clustering_method_is_rejected() {
+        let path = temp_file(
+            "clustering-method",
+            "[clustering]\nmethod = \"agglomerative\"\n",
+        );
+        let error = Config::load(&path).expect_err("unbekanntes Verfahren");
+        let message = error.to_string();
+        assert!(message.contains("method"), "{message}");
+        let _ = fs::remove_file(path);
     }
 
     // face-embedding AC-4: Die Voreinstellung des Embedding-Modells ist die

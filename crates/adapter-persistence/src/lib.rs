@@ -14,9 +14,9 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use photopersons_domain::{
-    DetectedFace, Embedding, EmbeddingScope, EmbeddingStore, FaceId, FaceStore, FaceToEmbed,
-    ModelName, PhotoId, PhotoRepository, PhotoToProcess, Sha256Digest, StorageError, StoredFace,
-    StoredFile,
+    ClusterId, ClusterStore, DetectedFace, Embedding, EmbeddingScope, EmbeddingStore, FaceId,
+    FaceStore, FaceToEmbed, ModelName, PhotoId, PhotoRepository, PhotoToProcess, Sha256Digest,
+    StorageError, StoredCluster, StoredFace, StoredFile,
 };
 
 /// Fotobestand im Arbeitsspeicher.
@@ -34,6 +34,8 @@ struct State {
     files: HashMap<String, StoredFile>,
     faces: Vec<(FaceId, StoredFace)>,
     embeddings: Vec<(FaceId, ModelName, Embedding)>,
+    next_cluster_id: u64,
+    clusters: Vec<(ClusterId, ModelName, String, Vec<FaceId>)>,
 }
 
 impl InMemoryPhotoRepository {
@@ -269,6 +271,60 @@ impl EmbeddingStore for InMemoryPhotoRepository {
             .iter()
             .find(|(known, known_model, _)| *known == face && known_model == model)
             .map(|(_, _, embedding)| embedding.clone()))
+    }
+}
+
+impl ClusterStore for InMemoryPhotoRepository {
+    fn embeddings_for_clustering(
+        &self,
+        model: &ModelName,
+    ) -> Result<Vec<(FaceId, Embedding)>, StorageError> {
+        let state = self.lock()?;
+        let mut vectors: Vec<(FaceId, Embedding)> = state
+            .embeddings
+            .iter()
+            .filter(|(_, known_model, _)| known_model == model)
+            .map(|(face, _, embedding)| (*face, embedding.clone()))
+            .collect();
+        vectors.sort_by_key(|(face, _)| *face);
+        Ok(vectors)
+    }
+
+    fn replace_clusters(
+        &self,
+        model: &ModelName,
+        method: &str,
+        clusters: &[Vec<FaceId>],
+    ) -> Result<(), StorageError> {
+        let mut state = self.lock()?;
+        state
+            .clusters
+            .retain(|(_, known_model, _, _)| known_model != model);
+
+        for faces in clusters {
+            state.next_cluster_id += 1;
+            let id = ClusterId::new(state.next_cluster_id);
+            state
+                .clusters
+                .push((id, model.clone(), method.to_owned(), faces.clone()));
+        }
+        Ok(())
+    }
+
+    fn clusters(&self, model: &ModelName) -> Result<Vec<StoredCluster>, StorageError> {
+        let state = self.lock()?;
+        let mut clusters: Vec<StoredCluster> = state
+            .clusters
+            .iter()
+            .filter(|(_, known_model, _, _)| known_model == model)
+            .map(|(id, _, _, faces)| {
+                let mut faces = faces.clone();
+                faces.sort_unstable();
+                StoredCluster { id: *id, faces }
+            })
+            .collect();
+        clusters.sort_by_key(|cluster| cluster.id);
+        Ok(clusters)
     }
 }
 
