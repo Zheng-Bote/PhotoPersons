@@ -1,6 +1,6 @@
 ---
 feature: clustering-fallback
-status: draft
+status: implemented
 archive-after:
 touches:
   - crates/**
