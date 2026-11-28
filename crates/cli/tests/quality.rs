@@ -58,3 +58,47 @@ fn sources_are_formatted() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+// release-build-fix AC-1: Der Release-Bau läuft durch. Der Test ist teuer und
+// deshalb ignoriert; die CI führt denselben Befehl in beiden Matrixläufen aus.
+#[test]
+#[ignore = "Bau in Release: mit --ignored ausführen"]
+fn release_build_succeeds() {
+    let output = Command::new(env!("CARGO"))
+        .args(["build", "--release", "--workspace"])
+        .current_dir(workspace_root())
+        .output()
+        .expect("cargo build ausführbar");
+
+    assert!(
+        output.status.success(),
+        "Release-Bau scheitert:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+// release-build-fix AC-2: Die CI prüft den Release-Bau; ohne den Schritt wäre
+// ein Profilfehler erst bei der Paketierung aufgefallen.
+#[test]
+fn ci_checks_the_release_build() {
+    let workflow = std::fs::read_to_string(workspace_root().join(".github/workflows/sdd.yml"))
+        .expect("Workflow lesbar");
+    assert!(
+        workflow.contains("cargo build --release --workspace"),
+        "Der CI-Workflow baut das Release nicht"
+    );
+}
+
+// release-build-fix AC-3: Die README nennt die Mindestversion und den Grund.
+#[test]
+fn readme_names_the_minimum_macos() {
+    let readme = std::fs::read_to_string(workspace_root().join("README.md")).expect("README");
+    assert!(
+        readme.contains("13.4"),
+        "README nennt die Mindestversion nicht"
+    );
+    assert!(
+        readme.contains("ONNX Runtime"),
+        "README nennt den Grund nicht"
+    );
+}
