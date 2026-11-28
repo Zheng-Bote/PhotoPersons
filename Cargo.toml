@@ -16,6 +16,7 @@ photopersons-infrastructure = { path = "crates/infrastructure" }
 photopersons-adapter-persistence = { path = "crates/adapter-persistence" }
 photopersons-adapter-sqlite = { path = "crates/adapter-sqlite" }
 photopersons-adapter-scan = { path = "crates/adapter-scan" }
+photopersons-adapter-vision = { path = "crates/adapter-vision" }
 clap = { version = "4.5", features = ["derive"] }
 serde = { version = "1.0", features = ["derive"] }
 toml = "0.8"
