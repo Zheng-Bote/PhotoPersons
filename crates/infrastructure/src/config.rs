@@ -25,6 +25,8 @@ pub struct Config {
     pub metadata: Metadata,
     /// Verfahren und Schwellwert der Gruppierung.
     pub clustering: Clustering,
+    /// Einstellungen des Gesichtsdetektors.
+    pub detector: Detector,
 }
 
 impl Config {
@@ -119,6 +121,53 @@ impl Default for Models {
         Self {
             detector: "retinaface.onnx".to_owned(),
             embedding: "arcface.onnx".to_owned(),
+        }
+    }
+}
+
+/// Einstellungen des Gesichtsdetektors.
+///
+/// Alles, was ein anderes Detektormodell braucht, ist hier einstellbar: Größe,
+/// Normalisierung, Schwellwerte. Ein Modellwechsel ist damit eine
+/// Konfigurationsänderung (`constitution.md`, Architektur 3 und 4).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Detector {
+    /// Kantenlänge, die das Modell erwartet.
+    pub size: u32,
+    /// Mittelwert je Farbkanal vor der Normalisierung.
+    pub mean: [f32; 3],
+    /// Streuung je Farbkanal vor der Normalisierung.
+    pub std: [f32; 3],
+    /// Mindestzuversicht, ab der ein Gesicht als gefunden gilt.
+    pub score_threshold: f32,
+    /// Überlappung, ab der eine Box beim NMS verworfen wird.
+    pub nms_iou: f32,
+    /// Obergrenze der Gesichter je Foto.
+    pub max_faces: usize,
+    /// Schrittweiten der drei Feature-Ebenen.
+    pub strides: [u32; 3],
+    /// Kleinste Ankergrößen je Ebene.
+    pub min_sizes: [[f32; 2]; 3],
+    /// Seitenverhältnisse der Anker.
+    pub aspect_ratios: Vec<f32>,
+    /// Varianzen für Mittelpunkt und Größe.
+    pub variance: [f32; 2],
+}
+
+impl Default for Detector {
+    fn default() -> Self {
+        Self {
+            size: 640,
+            mean: [0.0, 0.0, 0.0],
+            std: [1.0, 1.0, 1.0],
+            score_threshold: 0.5,
+            nms_iou: 0.4,
+            max_faces: 750,
+            strides: [8, 16, 32],
+            min_sizes: [[16.0, 32.0], [64.0, 128.0], [256.0, 512.0]],
+            aspect_ratios: vec![1.0],
+            variance: [0.1, 0.2],
         }
     }
 }

@@ -59,6 +59,43 @@ geschrieben ist, bleibt, der nächste Lauf ergänzt den Rest.
 Das Standard-Log nennt Zahlen, keine Pfade. Mit `--verbose` erscheinen die
 Pfade, damit sich Fehler zuordnen lassen.
 
+### Gesichter erkennen
+
+```bash
+photopersons detect
+```
+
+Der Befehl geht den Bestand durch und untersucht jedes Foto, für das dieses
+Modell noch keine Gesichter gespeichert hat. Ein zweiter Lauf ist deshalb
+billig: Bereits untersuchte Fotos werden übersprungen.
+
+```text
+untersucht:     11903
+gesichter:      24017
+übersprungen:   0
+fehlgeschlagen: 0
+```
+
+Je Gesicht werden Bereich und Zuversicht gespeichert — kein Bildausschnitt.
+Ein anderes Modell erzeugt eigene Einträge; die Herkunft bleibt damit
+nachvollziehbar.
+
+**Ein Modell wird nicht mitgeliefert.** Es muss als ONNX-Datei vorliegen, und
+der Pfad steht in `models.detector`. Fehlt sie, endet der Befehl mit einer
+Meldung, die den erwarteten Pfad nennt.
+
+**Bauen braucht Netz.** ONNX Runtime wird beim Bauen nachgeladen; ohne Netz
+schlägt `cargo build` fehl (siehe `docs/adr/0001`).
+
+GPU-Backends sind opt-in:
+
+```bash
+cargo build --release -p photopersons-cli --features photopersons-adapter-vision/coreml
+```
+
+Ohne das Feature läuft alles auf der CPU; `inference.backend = "metal"` verlangt
+es ausdrücklich.
+
 ## Konfiguration
 
 TOML, standardmäßig `photopersons.toml` im Arbeitsverzeichnis. Alle Abschnitte
@@ -81,7 +118,23 @@ enable_exif = false       # Default: aus
 [clustering]
 method = "hdbscan"        # hdbscan | dbscan | agglomerative
 threshold = 0.45
+
+[detector]
+size = 640
+mean = [0.0, 0.0, 0.0]    # Normalisierung vor der Inferenz
+std = [1.0, 1.0, 1.0]
+score_threshold = 0.5
+nms_iou = 0.4
+max_faces = 750
+strides = [8, 16, 32]
+min_sizes = [[16.0, 32.0], [64.0, 128.0], [256.0, 512.0]]
+aspect_ratios = [1.0]
+variance = [0.1, 0.2]
 ```
+
+Der `[detector]`-Abschnitt beschreibt das Modell: Größe, Normalisierung,
+Schwellwerte und Anker-Layout. Ein anderes RetinaFace-Modell braucht andere
+Werte, aber keinen anderen Code.
 
 Unbekannte Felder werden abgelehnt statt stillschweigend ignoriert, und eine
 ungültige Datei meldet Pfad und Feld.
@@ -107,7 +160,9 @@ crates/
   infrastructure/         Konfiguration (TOML) und Logging
   adapter-persistence/    Bestand im Arbeitsspeicher (Tests, Werkzeuge)
   adapter-sqlite/         Bestand in SQLite
-  adapter-scan/           Dateisystem: Bilder finden und hashen
+  adapter-scan/           Dateisystem: Bilder finden, hashen, lesen
+  adapter-vision/         Dekodierung, Vorverarbeitung, ONNX-Inferenz
+    fixtures/             Fixture-Modell für die Tests (keine Gewichte)
   cli/                    Kommandozeile (clap)
 ```
 

@@ -8,6 +8,7 @@
 
 use crate::embedding::{Embedding, ModelName};
 use crate::error::{StorageError, VisionError};
+use crate::face::{PhotoToProcess, StoredFace};
 use crate::geometry::FaceBox;
 use crate::ids::PhotoId;
 use crate::photo::Sha256Digest;
@@ -255,6 +256,70 @@ pub trait FaceEmbedder: Send + Sync {
 
     /// Das geladene Embedding-Modell.
     fn model_name(&self) -> &ModelName;
+}
+
+/// Ablage erkannter Gesichter.
+///
+/// Getrennt vom Bildbestand, weil Gesichter Ergebnisse eines Modells sind: Ein
+/// anderes Modell erzeugt andere Gesichter, beide können nebeneinander
+/// bestehen. Der Vertrag ist deshalb immer modellbezogen.
+pub trait FaceStore: Send + Sync {
+    /// Fotos, für die dieses Modell noch keine Gesichter gespeichert hat.
+    ///
+    /// # Errors
+    ///
+    /// Liefert [`StorageError::Unavailable`], wenn der Speicher nicht erreichbar ist.
+    fn photos_without_faces(&self, model: &ModelName) -> Result<Vec<PhotoToProcess>, StorageError>;
+
+    /// Ersetzt die Gesichter eines Fotos für dieses Modell.
+    ///
+    /// Vorhandene Einträge desselben Modells werden entfernt, damit ein zweiter
+    /// Lauf keine doppelten Gesichter erzeugt.
+    ///
+    /// # Errors
+    ///
+    /// Liefert [`StorageError::Unavailable`], wenn der Speicher nicht erreichbar ist.
+    fn save_faces(
+        &self,
+        photo: PhotoId,
+        model: &ModelName,
+        faces: &[DetectedFace],
+    ) -> Result<usize, StorageError>;
+
+    /// Alle Gesichter eines Fotos für ein Modell.
+    ///
+    /// # Errors
+    ///
+    /// Liefert [`StorageError::Unavailable`], wenn der Speicher nicht erreichbar ist.
+    fn faces_of(&self, photo: PhotoId, model: &ModelName) -> Result<Vec<StoredFace>, StorageError>;
+
+    /// Anzahl der Fotos im Bestand.
+    ///
+    /// # Errors
+    ///
+    /// Liefert [`StorageError::Unavailable`], wenn der Speicher nicht erreichbar ist.
+    fn count_photos(&self) -> Result<u64, StorageError>;
+
+    /// Anzahl der gespeicherten Gesichter über alle Modelle.
+    ///
+    /// # Errors
+    ///
+    /// Liefert [`StorageError::Unavailable`], wenn der Speicher nicht erreichbar ist.
+    fn count_faces(&self) -> Result<u64, StorageError>;
+}
+
+/// Liest die Bytes einer Bilddatei.
+///
+/// Getrennt vom Repository und vom [`PhotoSource`], weil hier nur ein Pfad
+/// gelesen wird: kein Durchlauf, keine Prüfsumme. So bleibt der Anwendungsfall
+/// „erkennen“ frei von Dateisystem-Details.
+pub trait ImageLoader: Send + Sync {
+    /// Liest eine Datei vollständig.
+    ///
+    /// # Errors
+    ///
+    /// Liefert [`ScanError::Unreadable`], wenn die Datei nicht lesbar ist.
+    fn load(&self, path: &str) -> Result<Vec<u8>, ScanError>;
 }
 
 #[cfg(test)]

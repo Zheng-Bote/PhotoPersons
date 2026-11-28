@@ -11,6 +11,7 @@ const INFRASTRUCTURE_CRATES: &[&str] = &[
     "photopersons-adapter-persistence",
     "photopersons-adapter-sqlite",
     "photopersons-adapter-scan",
+    "photopersons-adapter-vision",
     "photopersons-infrastructure",
     "photopersons-cli",
 ];
@@ -156,6 +157,7 @@ fn sdd_layer_threshold_covers_the_crates() {
         "crates/adapter-persistence/**",
         "crates/adapter-sqlite/**",
         "crates/adapter-scan/**",
+        "crates/adapter-vision/**",
         "crates/cli/**",
     ] {
         assert!(

@@ -8,7 +8,9 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use photopersons_domain::{PhotoId, PhotoRepository, Sha256Digest, StorageError, StoredFile};
+use photopersons_domain::{
+    ModelName, PhotoId, PhotoRepository, Sha256Digest, StorageError, StoredFace, StoredFile,
+};
 
 /// Fotobestand im Arbeitsspeicher.
 #[derive(Debug, Default)]
@@ -22,6 +24,8 @@ struct State {
     by_digest: HashMap<Sha256Digest, PhotoId>,
     sizes: HashMap<PhotoId, u64>,
     files: HashMap<String, StoredFile>,
+    /// Gesichter je Foto und Modell; ein zweiter Lauf ersetzt den Eintrag.
+    faces: Vec<(PhotoId, ModelName, Vec<StoredFace>)>,
 }
 
 impl InMemoryPhotoRepository {
@@ -103,6 +107,92 @@ impl PhotoRepository for InMemoryPhotoRepository {
     fn count_files(&self) -> Result<u64, StorageError> {
         let state = self.lock()?;
         Ok(state.files.len() as u64)
+    }
+}
+
+impl photopersons_domain::FaceStore for InMemoryPhotoRepository {
+    fn photos_without_faces(
+        &self,
+        model: &photopersons_domain::ModelName,
+    ) -> Result<Vec<photopersons_domain::PhotoToProcess>, photopersons_domain::StorageError> {
+        let state = self.lock()?;
+        let mut pending: Vec<photopersons_domain::PhotoToProcess> = state
+            .by_digest
+            .values()
+            .filter(|photo| {
+                !state
+                    .faces
+                    .iter()
+                    .any(|(id, name, _)| id == *photo && name == model)
+            })
+            .filter_map(|photo| {
+                state
+                    .files
+                    .values()
+                    .filter(|file| file.photo == *photo)
+                    .map(|file| file.path.clone())
+                    .min()
+                    .map(|path| photopersons_domain::PhotoToProcess::new(*photo, path))
+            })
+            .collect();
+        pending.sort_by_key(|job| job.photo);
+        Ok(pending)
+    }
+
+    fn save_faces(
+        &self,
+        photo: photopersons_domain::PhotoId,
+        model: &photopersons_domain::ModelName,
+        faces: &[photopersons_domain::DetectedFace],
+    ) -> Result<usize, photopersons_domain::StorageError> {
+        let mut state = self.lock()?;
+        state
+            .faces
+            .retain(|(id, name, _)| !(*id == photo && name == model));
+        state.faces.push((
+            photo,
+            model.clone(),
+            faces
+                .iter()
+                .map(|face| {
+                    photopersons_domain::StoredFace::new(
+                        photo,
+                        face.area(),
+                        face.confidence(),
+                        model.clone(),
+                    )
+                })
+                .collect(),
+        ));
+        Ok(faces.len())
+    }
+
+    fn faces_of(
+        &self,
+        photo: photopersons_domain::PhotoId,
+        model: &photopersons_domain::ModelName,
+    ) -> Result<Vec<photopersons_domain::StoredFace>, photopersons_domain::StorageError> {
+        let state = self.lock()?;
+        Ok(state
+            .faces
+            .iter()
+            .filter(|(id, name, _)| *id == photo && name == model)
+            .flat_map(|(_, _, faces)| faces.clone())
+            .collect())
+    }
+
+    fn count_photos(&self) -> Result<u64, photopersons_domain::StorageError> {
+        let state = self.lock()?;
+        Ok(state.by_digest.len() as u64)
+    }
+
+    fn count_faces(&self) -> Result<u64, photopersons_domain::StorageError> {
+        let state = self.lock()?;
+        Ok(state
+            .faces
+            .iter()
+            .map(|(_, _, faces)| faces.len() as u64)
+            .sum())
     }
 }
 

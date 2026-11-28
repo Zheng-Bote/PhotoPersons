@@ -16,7 +16,7 @@ use std::path::Path;
 use std::time::UNIX_EPOCH;
 
 use photopersons_domain::{
-    HashOutcome, ImageFormat, PhotoSource, ScanError, Sha256Digest, SourceFile,
+    HashOutcome, ImageFormat, ImageLoader, PhotoSource, ScanError, Sha256Digest, SourceFile,
 };
 use sha2::{Digest, Sha256};
 use walkdir::WalkDir;
@@ -176,6 +176,15 @@ fn hash_file(path: &Path) -> Result<Sha256Digest, String> {
             acc
         });
     Sha256Digest::from_hex(&hex).map_err(|error| error.to_string())
+}
+
+impl ImageLoader for FsPhotoSource {
+    fn load(&self, path: &str) -> Result<Vec<u8>, ScanError> {
+        std::fs::read(path).map_err(|error| ScanError::Unreadable {
+            path: path.to_owned(),
+            reason: error.to_string(),
+        })
+    }
 }
 
 #[cfg(test)]

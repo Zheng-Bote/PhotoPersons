@@ -5,10 +5,12 @@
 //! [`scan::ScanService`] — und spricht ausschließlich über Ports mit der
 //! Außenwelt.
 
+pub mod detect;
 pub mod scan;
 
 use std::sync::Arc;
 
+pub use detect::{DetectError, DetectService, DetectSummary};
 use photopersons_domain::{FaceDetector, FaceEmbedder, PhotoRepository, StorageError};
 pub use scan::{ScanService, ScanSummary};
 

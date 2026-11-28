@@ -1,0 +1,37 @@
+[package]
+name = "photopersons-adapter-vision"
+description = "Vision-Adapter: Bilddekodierung und Gesichtserkennung über ONNX Runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+photopersons-domain.workspace = true
+image = { version = "0.25", default-features = false, features = [
+    "jpeg",
+    "png",
+    "webp",
+    "tiff",
+    "avif",
+] }
+ort = { version = "=2.0.0-rc.15", default-features = false, features = [
+    "std",
+    "ndarray",
+    "download-binaries",
+    "tls-native",
+] }
+tracing.workspace = true
+
+[features]
+default = []
+# GPU-Backends sind opt-in: Sie ziehen plattformspezifische Bibliotheken nach
+# und werden nur gebaut, wenn sie verlangt werden (ADR 0001).
+coreml = ["ort/coreml"]
+cuda = ["ort/cuda"]
+rocm = ["ort/rocm"]
+openvino = ["ort/openvino"]
+
+[lints]
+workspace = true
