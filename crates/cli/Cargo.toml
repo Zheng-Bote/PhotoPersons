@@ -16,12 +16,14 @@ photopersons-application.workspace = true
 photopersons-adapter-persistence.workspace = true
 photopersons-adapter-scan.workspace = true
 photopersons-adapter-sqlite.workspace = true
+photopersons-adapter-vision.workspace = true
 photopersons-domain.workspace = true
 photopersons-infrastructure.workspace = true
 tracing.workspace = true
 clap.workspace = true
 
 [dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
 tempfile.workspace = true
 
 [lints]

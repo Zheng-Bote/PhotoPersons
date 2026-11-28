@@ -13,8 +13,11 @@ use clap::{Parser, Subcommand, ValueEnum};
 use photopersons_adapter_persistence::InMemoryPhotoRepository;
 use photopersons_adapter_scan::FsPhotoSource;
 use photopersons_adapter_sqlite::SqlitePhotoRepository;
-use photopersons_application::{Application, ScanService, ScanSummary};
-use photopersons_domain::{ScanError, StorageError};
+use photopersons_adapter_vision::{DetectorSettings, OnnxDetector, Requested};
+use photopersons_application::{
+    Application, DetectService, DetectSummary, ScanService, ScanSummary,
+};
+use photopersons_domain::{FaceDetector, ScanError, StorageError, VisionError};
 use photopersons_infrastructure::{Config, ConfigError, LogError, LogFormat};
 
 /// Gesichtserkennung für große Fotobestände — vollständig lokal.
@@ -57,6 +60,8 @@ pub enum Command {
         #[arg(value_name = "PFAD", required = true, num_args = 1..)]
         paths: Vec<PathBuf>,
     },
+    /// Sucht Gesichter in allen Fotos, die noch nicht untersucht wurden.
+    Detect,
 }
 
 /// Ausgabeformat des Logs auf der Kommandozeile.
@@ -99,6 +104,10 @@ pub enum CliError {
     Scan(ScanError),
     /// Ein Pfad ließ sich nicht in einen absoluten Pfad überführen.
     Path(String),
+    /// Das Erkennen ist gescheitert.
+    Detect(photopersons_application::DetectError),
+    /// Das Modell ließ sich nicht laden.
+    Vision(VisionError),
 }
 
 impl std::fmt::Display for CliError {
@@ -109,6 +118,8 @@ impl std::fmt::Display for CliError {
             Self::Storage(error) => write!(f, "Der Bestand ist nicht nutzbar: {error}"),
             Self::Scan(error) => write!(f, "Der Scan ist gescheitert: {error}"),
             Self::Path(path) => write!(f, "Der Pfad ist nicht darstellbar: {path}"),
+            Self::Detect(error) => write!(f, "{error}"),
+            Self::Vision(error) => write!(f, "Die Erkennung ist nicht möglich: {error}"),
         }
     }
 }
@@ -130,6 +141,18 @@ impl From<ConfigError> for CliError {
 impl From<StorageError> for CliError {
     fn from(value: StorageError) -> Self {
         Self::Storage(value)
+    }
+}
+
+impl From<photopersons_application::DetectError> for CliError {
+    fn from(value: photopersons_application::DetectError) -> Self {
+        Self::Detect(value)
+    }
+}
+
+impl From<VisionError> for CliError {
+    fn from(value: VisionError) -> Self {
+        Self::Vision(value)
     }
 }
 
@@ -176,6 +199,7 @@ pub fn execute(cli: &Cli) -> Result<(), CliError> {
             Ok(())
         }
         Some(Command::Scan { paths }) => scan(&config, paths),
+        Some(Command::Detect) => detect(&config),
     }
 }
 
@@ -227,6 +251,50 @@ fn absolute_roots(paths: &[PathBuf]) -> Result<Vec<String>, CliError> {
 
 fn to_str(path: &Path) -> Option<String> {
     path.to_str().map(str::to_owned)
+}
+
+/// Sucht Gesichter in allen noch nicht untersuchten Fotos.
+fn detect(config: &Config) -> Result<(), CliError> {
+    let settings = detector_settings(config)?;
+    let detector = OnnxDetector::load(&config.models.detector, settings)?;
+    tracing::info!(
+        model = detector.model_name().as_str(),
+        backend = %detector.backend(),
+        "detektor bereit"
+    );
+
+    let repository = SqlitePhotoRepository::open(&config.database.path)?;
+    let loader = FsPhotoSource::new();
+    let summary = DetectService::new(&detector, &repository, &loader).run()?;
+    print_detect_summary(&summary);
+    Ok(())
+}
+
+/// Übersetzt die Konfiguration in die Einstellungen des Detektors.
+fn detector_settings(config: &Config) -> Result<DetectorSettings, CliError> {
+    let backend = Requested::parse(&config.inference.backend.to_string())?;
+    Ok(DetectorSettings {
+        size: config.detector.size,
+        mean: config.detector.mean,
+        std: config.detector.std,
+        score_threshold: config.detector.score_threshold,
+        nms_iou: config.detector.nms_iou,
+        max_faces: config.detector.max_faces,
+        backend,
+        anchors: photopersons_adapter_vision::AnchorConfig {
+            strides: config.detector.strides,
+            min_sizes: config.detector.min_sizes,
+            aspect_ratios: config.detector.aspect_ratios.clone(),
+            variance: config.detector.variance,
+        },
+    })
+}
+
+fn print_detect_summary(summary: &DetectSummary) {
+    println!("untersucht:     {}", summary.examined);
+    println!("gesichter:      {}", summary.faces);
+    println!("übersprungen:   {}", summary.skipped);
+    println!("fehlgeschlagen: {}", summary.failed);
 }
 
 fn print_summary(summary: &ScanSummary) {

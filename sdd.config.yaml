@@ -41,6 +41,7 @@ thresholds:
     - "crates/adapter-persistence/**"
     - "crates/adapter-sqlite/**"
     - "crates/adapter-scan/**"
+    - "crates/adapter-vision/**"
     - "crates/cli/**"
   # PRD und Tech Spec sind Pflicht, wenn touched_paths getroffen wird
   # ODER mindestens min_layers_touched Layer berührt werden.

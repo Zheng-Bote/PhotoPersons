@@ -50,6 +50,14 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      # ONNX Runtime wird von `ort-sys` beim Bauen nachgeladen (ADR 0001).
+      # Ohne diesen Cache lädt jeder Lauf dieselben ~30 MB erneut.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ort
+          key: ort-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ort-${{ runner.os }}-
+
       - name: Formatierung
         run: cargo fmt --all -- --check
 
