@@ -1,0 +1,37 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/Zheng-Bote/PhotoPersons"
+
+[workspace.dependencies]
+photopersons-domain = { path = "crates/domain" }
+photopersons-application = { path = "crates/application" }
+photopersons-infrastructure = { path = "crates/infrastructure" }
+photopersons-adapter-persistence = { path = "crates/adapter-persistence" }
+clap = { version = "4.5", features = ["derive"] }
+serde = { version = "1.0", features = ["derive"] }
+toml = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+# Produkt- und Bibliotheksnamen (PhotoPersons, ArcFace, SQLite, ONNX) stehen in
+# deutscher Prosa; Backticks würden den Text unlesbar machen.
+doc_markdown = "allow"
+
+[profile.release]
+lto = "thin"

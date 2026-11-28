@@ -1,0 +1,15 @@
+[package]
+name = "photopersons-domain"
+description = "Fachkern von PhotoPersons: Kennungen, Wertobjekte und Ports"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# Der Kern hängt bewusst an keiner Infrastruktur-Bibliothek. Jede Abhängigkeit
+# hier muss fachlich begründet sein; crates/domain/tests/layering.rs prüft das.
+[dependencies]
+
+[lints]
+workspace = true

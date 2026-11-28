@@ -1,0 +1,21 @@
+//! Fachkern von PhotoPersons.
+//!
+//! Dieses Crate enthält Kennungen, Wertobjekte und die Ports, über die
+//! Application und Adapter miteinander sprechen. Es hängt absichtlich an
+//! keiner Infrastruktur-Bibliothek: keine Datenbank, kein Dateisystem, keine
+//! Inferenz-Laufzeit. Wer hier eine solche Abhängigkeit hinzufügt, bricht die
+//! Schichtung aus `constitution.md` (Architektur 1 und 2).
+
+pub mod embedding;
+pub mod error;
+pub mod geometry;
+pub mod ids;
+pub mod photo;
+pub mod ports;
+
+pub use embedding::{EMBEDDING_DIMENSIONS, Embedding, ModelName};
+pub use error::{DomainError, StorageError, VisionError};
+pub use geometry::FaceBox;
+pub use ids::{FaceId, PersonId, PhotoId};
+pub use photo::{PhotoPath, PhotoRecord, Sha256Digest};
+pub use ports::{DetectedFace, FaceDetector, FaceEmbedder, ImageFormat, ImageRef, PhotoRepository};

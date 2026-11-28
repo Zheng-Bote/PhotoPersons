@@ -1,0 +1,10 @@
+//! Infrastruktur von PhotoPersons: Konfiguration und Logging.
+//!
+//! Beides sind Randbelange, die keine Fachlogik enthalten. Sie werden hier
+//! gebündelt, damit die Adapter und das CLI sie nicht doppelt aufsetzen.
+
+pub mod config;
+pub mod logging;
+
+pub use config::{Backend, Clustering, Config, ConfigError, Database, Method, Models};
+pub use logging::{ALLOWED_FIELDS, LogError, LogFormat, init, scan_finished, subscriber};

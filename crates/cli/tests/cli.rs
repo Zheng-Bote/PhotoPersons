@@ -1,0 +1,124 @@
+//! Integrationstests des CLI: Aufruf als echter Prozess.
+//!
+//! Die Tests prüfen das Verhalten, das ein Benutzer sieht — Exit-Code, stdout
+//! und stderr —, nicht die Interna der Argumentverarbeitung.
+
+use std::process::{Command, Output};
+
+fn run(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_photopersons"))
+        .args(args)
+        .output()
+        .expect("photopersons ausführbar")
+}
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+// workspace-scaffold AC-1: Der Workspace baut und das CLI-Binary läuft; die
+// Version stammt aus dem Workspace-Paket.
+#[test]
+fn version_is_reported() {
+    let output = run(&["--version"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = stdout(&output);
+    assert!(
+        text.contains(concat!("photopersons ", env!("CARGO_PKG_VERSION"))),
+        "{text}"
+    );
+}
+
+// workspace-scaffold AC-4: Ein Lauf ohne Datei nutzt die Defaults und meldet
+// Backend, Verfahren und EXIF-Zustand.
+#[test]
+fn defaults_are_reported() {
+    let output = run(&[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = stdout(&output);
+    assert!(text.contains("Backend auto"), "{text}");
+    assert!(text.contains("Clustering hdbscan"), "{text}");
+    assert!(text.contains("EXIF aus"), "{text}");
+}
+
+// workspace-scaffold AC-4: Ein unbekannter Befehl endet mit Fehlercode und
+// einer Meldung, die den gültigen Aufruf zeigt.
+#[test]
+fn unknown_command_fails_with_usage() {
+    let output = run(&["frobnicate"]);
+    assert!(!output.status.success());
+    let message = stderr(&output);
+    assert!(message.contains("Usage"), "{message}");
+    assert!(message.contains("photopersons"), "{message}");
+}
+
+// workspace-scaffold AC-4: `--config` überschreibt den Standardpfad; eine
+// fehlende Datei wird gemeldet, nicht stillschweigend ignoriert.
+#[test]
+fn missing_config_file_is_reported() {
+    let output = run(&["--config", "/gibt/es/nicht/photopersons.toml"]);
+    assert!(!output.status.success());
+    let message = stderr(&output);
+    assert!(
+        message.contains("/gibt/es/nicht/photopersons.toml"),
+        "{message}"
+    );
+}
+
+// workspace-scaffold AC-4: Eine gültige Konfigurationsdatei wird wirksam.
+#[test]
+fn config_file_overrides_defaults() {
+    let path = std::env::temp_dir().join(format!("photopersons-cli-{}.toml", std::process::id()));
+    std::fs::write(
+        &path,
+        "[inference]\nbackend = \"cpu\"\n\n[metadata]\nenable_exif = true\n",
+    )
+    .expect("Testkonfiguration schreiben");
+
+    let output = run(&["--config", path.to_str().expect("Pfad als Text")]);
+    let _ = std::fs::remove_file(&path);
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = stdout(&output);
+    assert!(text.contains("Backend cpu"), "{text}");
+    assert!(text.contains("EXIF an"), "{text}");
+}
+
+// workspace-scaffold AC-5: Logs gehen nach stderr; Text ist Standard, JSON ist
+// auf Wunsch eine maschinenlesbare Zeile. stdout bleibt für Ergebnisse frei.
+#[test]
+fn log_format_switches_between_text_and_json() {
+    let text_run = run(&[]);
+    let text = stderr(&text_run);
+    assert!(text.contains("anwendungskontext bereit"), "{text}");
+    assert!(!text.trim_start().starts_with('{'), "{text}");
+
+    let json_run = run(&["--log-format", "json"]);
+    assert!(json_run.status.success(), "{}", stderr(&json_run));
+    let json = stderr(&json_run);
+    let line = json
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .expect("Logzeile");
+    assert!(line.starts_with('{') && line.ends_with('}'), "{line}");
+    assert!(line.contains("\"level\":\"INFO\""), "{line}");
+}
+
+// workspace-scaffold AC-5: Das Log nennt keine Personendaten. Der Lauf über
+// einen Pfad mit Personennamen zeigt, dass der Pfad nicht im Log landet.
+#[test]
+fn log_does_not_leak_person_data() {
+    let path = std::env::temp_dir().join("Alice-Mustermann-2024.toml");
+    std::fs::write(&path, "[metadata]\nenable_exif = false\n").expect("Testkonfiguration");
+
+    let output = run(&["--config", path.to_str().expect("Pfad als Text")]);
+    let _ = std::fs::remove_file(&path);
+
+    let log = stderr(&output);
+    assert!(!log.contains("Alice"), "{log}");
+    assert!(!log.contains("Mustermann"), "{log}");
+}
