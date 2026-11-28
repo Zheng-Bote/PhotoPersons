@@ -71,3 +71,9 @@ jobs:
 
       - name: Tests
         run: cargo test --workspace --all-targets
+
+      # Der Release-Bau wird eigens geprüft: Das Profil unterscheidet sich
+      # (Optimierung, kein LTO), und genau dort brach er auf macOS ab, ohne
+      # dass Debug-Bau oder Tests etwas merkten.
+      - name: Release-Bau
+        run: cargo build --release --workspace
