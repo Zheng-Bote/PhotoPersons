@@ -9,6 +9,10 @@ repository.workspace = true
 
 [dependencies]
 photopersons-domain.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+photopersons-adapter-persistence.workspace = true
 
 [lints]
 workspace = true

@@ -12,10 +12,15 @@ pub mod geometry;
 pub mod ids;
 pub mod photo;
 pub mod ports;
+pub mod scan;
 
 pub use embedding::{EMBEDDING_DIMENSIONS, Embedding, ModelName};
 pub use error::{DomainError, StorageError, VisionError};
 pub use geometry::FaceBox;
 pub use ids::{FaceId, PersonId, PhotoId};
-pub use photo::{PhotoPath, PhotoRecord, Sha256Digest};
-pub use ports::{DetectedFace, FaceDetector, FaceEmbedder, ImageFormat, ImageRef, PhotoRepository};
+pub use photo::{PhotoPath, Sha256Digest};
+pub use ports::{
+    DetectedFace, FaceDetector, FaceEmbedder, HashOutcome, ImageFormat, ImageRef, PhotoRepository,
+    PhotoSource,
+};
+pub use scan::{ScanError, SourceFile, StoredFile};

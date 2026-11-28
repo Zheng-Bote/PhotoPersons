@@ -14,11 +14,18 @@ photopersons-domain = { path = "crates/domain" }
 photopersons-application = { path = "crates/application" }
 photopersons-infrastructure = { path = "crates/infrastructure" }
 photopersons-adapter-persistence = { path = "crates/adapter-persistence" }
+photopersons-adapter-sqlite = { path = "crates/adapter-sqlite" }
+photopersons-adapter-scan = { path = "crates/adapter-scan" }
 clap = { version = "4.5", features = ["derive"] }
 serde = { version = "1.0", features = ["derive"] }
 toml = "0.8"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
+rusqlite = { version = "0.37", default-features = false, features = ["bundled"] }
+sha2 = "0.10"
+walkdir = "2.5"
+rayon = "1.11"
+tempfile = "3.15"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -1,17 +1,20 @@
 //! Kommandozeile von PhotoPersons.
 //!
 //! Das CLI bildet Argumente auf die Anwendungsschicht ab und enthält keine
-//! Fachlogik (`constitution.md`, Architektur 8). Die Pipeline-Unterbefehle
-//! (`scan`, `cluster`, …) entstehen mit ihren Features; ein Befehl, der nur
-//! existiert, um später gefüllt zu werden, wäre ein Stub.
+//! Fachlogik (`constitution.md`, Architektur 8). Es ist der einzige Ort, an dem
+//! konkrete Adapter gewählt werden: SQLite für den Bestand, das Dateisystem für
+//! den Scan. Alles darunter spricht nur über Ports.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use clap::{Parser, ValueEnum};
+use clap::{Parser, Subcommand, ValueEnum};
 use photopersons_adapter_persistence::InMemoryPhotoRepository;
-use photopersons_application::Application;
+use photopersons_adapter_scan::FsPhotoSource;
+use photopersons_adapter_sqlite::SqlitePhotoRepository;
+use photopersons_application::{Application, ScanService, ScanSummary};
+use photopersons_domain::{ScanError, StorageError};
 use photopersons_infrastructure::{Config, ConfigError, LogError, LogFormat};
 
 /// Gesichtserkennung für große Fotobestände — vollständig lokal.
@@ -35,6 +38,25 @@ pub struct Cli {
         default_value_t = LogFormatArg::Text
     )]
     pub log_format: LogFormatArg,
+
+    /// Ausführliches Log mit Dateipfaden.
+    #[arg(long, short, global = true)]
+    pub verbose: bool,
+
+    /// Unterbefehl; ohne Angabe wird nur der Zustand gemeldet.
+    #[command(subcommand)]
+    pub command: Option<Command>,
+}
+
+/// Unterbefehle von PhotoPersons.
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Erfasst Bilddateien rekursiv und schreibt sie in den Bestand.
+    Scan {
+        /// Verzeichnisse, die durchlaufen werden.
+        #[arg(value_name = "PFAD", required = true, num_args = 1..)]
+        paths: Vec<PathBuf>,
+    },
 }
 
 /// Ausgabeformat des Logs auf der Kommandozeile.
@@ -71,6 +93,12 @@ pub enum CliError {
     Log(LogError),
     /// Konfiguration ließ sich nicht laden.
     Config(ConfigError),
+    /// Der Bestand ließ sich nicht öffnen oder schreiben.
+    Storage(StorageError),
+    /// Der Scan ist gescheitert.
+    Scan(ScanError),
+    /// Ein Pfad ließ sich nicht in einen absoluten Pfad überführen.
+    Path(String),
 }
 
 impl std::fmt::Display for CliError {
@@ -78,6 +106,9 @@ impl std::fmt::Display for CliError {
         match self {
             Self::Log(error) => write!(f, "{error}"),
             Self::Config(error) => write!(f, "{error}"),
+            Self::Storage(error) => write!(f, "Der Bestand ist nicht nutzbar: {error}"),
+            Self::Scan(error) => write!(f, "Der Scan ist gescheitert: {error}"),
+            Self::Path(path) => write!(f, "Der Pfad ist nicht darstellbar: {path}"),
         }
     }
 }
@@ -96,6 +127,18 @@ impl From<ConfigError> for CliError {
     }
 }
 
+impl From<StorageError> for CliError {
+    fn from(value: StorageError) -> Self {
+        Self::Storage(value)
+    }
+}
+
+impl From<ScanError> for CliError {
+    fn from(value: ScanError) -> Self {
+        Self::Scan(value)
+    }
+}
+
 /// Startet das CLI mit den Prozessargumenten.
 pub fn run() -> ExitCode {
     let cli = Cli::parse();
@@ -108,20 +151,36 @@ pub fn run() -> ExitCode {
     }
 }
 
-/// Führt einen Lauf ohne Unterbefehl aus: Logging und Konfiguration aufsetzen,
-/// Anwendungskontext verdrahten.
+/// Führt den gewählten Unterbefehl aus.
 ///
 /// # Errors
 ///
-/// Liefert [`CliError`], wenn Logging oder Konfiguration scheitern.
+/// Liefert [`CliError`], wenn Logging, Konfiguration, Bestand oder Scan
+/// scheitern.
 pub fn execute(cli: &Cli) -> Result<(), CliError> {
-    photopersons_infrastructure::init(cli.log_format.into())?;
+    let level = if cli.verbose {
+        tracing::Level::DEBUG
+    } else {
+        tracing::Level::INFO
+    };
+    photopersons_infrastructure::init_at(cli.log_format.into(), level)?;
 
     let config = match &cli.config {
         Some(path) => Config::load(path)?,
         None => Config::default(),
     };
 
+    match &cli.command {
+        None => {
+            report(&config);
+            Ok(())
+        }
+        Some(Command::Scan { paths }) => scan(&config, paths),
+    }
+}
+
+/// Meldet den wirksamen Zustand, ohne den Bestand zu berühren.
+fn report(config: &Config) {
     let repository = Arc::new(InMemoryPhotoRepository::new());
     let application = Application::new(repository);
     let photos = application.photo_count().unwrap_or_default();
@@ -138,6 +197,43 @@ pub fn execute(cli: &Cli) -> Result<(), CliError> {
             "aus"
         }
     );
+}
 
+/// Scannt die angegebenen Verzeichnisse in den Bestand.
+fn scan(config: &Config, paths: &[PathBuf]) -> Result<(), CliError> {
+    let roots = absolute_roots(paths)?;
+    let repository = SqlitePhotoRepository::open(&config.database.path)?;
+    let source = FsPhotoSource::new();
+
+    tracing::info!(database = %repository.origin().display(), "bestand geöffnet");
+
+    let summary = ScanService::new(&source, &repository).run(&roots)?;
+    print_summary(&summary);
     Ok(())
+}
+
+/// Macht alle Wurzeln absolut, damit der Bestand nicht vom Arbeitsverzeichnis
+/// abhängt.
+fn absolute_roots(paths: &[PathBuf]) -> Result<Vec<String>, CliError> {
+    paths
+        .iter()
+        .map(|path| {
+            let absolute = std::path::absolute(path)
+                .map_err(|error| CliError::Path(format!("{}: {error}", path.display())))?;
+            to_str(&absolute).ok_or_else(|| CliError::Path(absolute.display().to_string()))
+        })
+        .collect()
+}
+
+fn to_str(path: &Path) -> Option<String> {
+    path.to_str().map(str::to_owned)
+}
+
+fn print_summary(summary: &ScanSummary) {
+    println!("gefunden:       {}", summary.seen);
+    println!("neu:            {}", summary.added);
+    println!("geändert:       {}", summary.changed);
+    println!("unverändert:    {}", summary.unchanged);
+    println!("duplikate:      {}", summary.duplicates);
+    println!("fehlgeschlagen: {}", summary.failed);
 }

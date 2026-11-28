@@ -1,13 +1,16 @@
 //! Anwendungsschicht von PhotoPersons.
 //!
 //! Diese Schicht kennt die Ports des Fachkerns und stellt sie zu einem
-//! Anwendungskontext zusammen. Fachlogik der Pipeline (Scannen, Clustern,
-//! Zuordnen) entsteht mit ihren jeweiligen Features; hier steht nur der
-//! Aufbau der Abhängigkeiten (siehe PRD `workspace-scaffold`, Nicht-Ziele).
+//! Anwendungskontext zusammen. Fachlogik liegt in den Anwendungsfällen — etwa
+//! [`scan::ScanService`] — und spricht ausschließlich über Ports mit der
+//! Außenwelt.
+
+pub mod scan;
 
 use std::sync::Arc;
 
 use photopersons_domain::{FaceDetector, FaceEmbedder, PhotoRepository, StorageError};
+pub use scan::{ScanService, ScanSummary};
 
 /// Der zusammengesetzte Anwendungskontext.
 ///
@@ -86,17 +89,26 @@ impl Application {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use photopersons_domain::{PhotoId, PhotoRecord, Sha256Digest};
+    use photopersons_domain::{PhotoId, Sha256Digest, StoredFile};
 
+    /// Testdoppel: merkt sich Aufrufe, ohne einen Bestand zu führen.
     #[derive(Debug, Default)]
-    struct RecordingRepository {
-        photos: std::sync::Mutex<Vec<PhotoRecord>>,
+    struct CountingRepository {
+        photos: std::sync::Mutex<Vec<Sha256Digest>>,
+        files: std::sync::Mutex<Vec<StoredFile>>,
     }
 
-    impl PhotoRepository for RecordingRepository {
-        fn insert(&self, photo: &PhotoRecord) -> Result<PhotoId, StorageError> {
+    impl PhotoRepository for CountingRepository {
+        fn upsert_photo(
+            &self,
+            digest: &Sha256Digest,
+            _size_bytes: u64,
+        ) -> Result<PhotoId, StorageError> {
             let mut photos = self.photos.lock().expect("Sperre");
-            photos.push(photo.clone());
+            if let Some(index) = photos.iter().position(|known| known == digest) {
+                return Ok(PhotoId::new(index as u64 + 1));
+            }
+            photos.push(*digest);
             Ok(PhotoId::new(photos.len() as u64))
         }
 
@@ -104,12 +116,28 @@ mod tests {
             let photos = self.photos.lock().expect("Sperre");
             Ok(photos
                 .iter()
-                .position(|photo| photo.digest() == *digest)
+                .position(|known| known == digest)
                 .map(|index| PhotoId::new(index as u64 + 1)))
         }
 
         fn count(&self) -> Result<u64, StorageError> {
             Ok(self.photos.lock().expect("Sperre").len() as u64)
+        }
+
+        fn find_file(&self, path: &str) -> Result<Option<StoredFile>, StorageError> {
+            let files = self.files.lock().expect("Sperre");
+            Ok(files.iter().find(|file| file.path == path).cloned())
+        }
+
+        fn save_file(&self, file: &StoredFile) -> Result<(), StorageError> {
+            let mut files = self.files.lock().expect("Sperre");
+            files.retain(|known| known.path != file.path);
+            files.push(file.clone());
+            Ok(())
+        }
+
+        fn count_files(&self) -> Result<u64, StorageError> {
+            Ok(self.files.lock().expect("Sperre").len() as u64)
         }
     }
 
@@ -117,8 +145,8 @@ mod tests {
     // der Außenwelt; sie kennt keinen Adapter.
     #[test]
     fn application_counts_through_port() {
-        let repository = Arc::new(RecordingRepository::default());
-        let application = Application::new(repository.clone());
+        let repository = Arc::new(CountingRepository::default());
+        let application = Application::new(repository);
         assert_eq!(application.photo_count(), Ok(0));
         assert!(application.detector().is_none());
         assert!(application.embedder().is_none());
