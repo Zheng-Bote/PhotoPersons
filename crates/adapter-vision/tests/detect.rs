@@ -10,7 +10,9 @@
 use std::path::PathBuf;
 
 use image::{ImageBuffer, ImageEncoder, Rgb};
-use photopersons_adapter_vision::{AnchorConfig, DetectorSettings, OnnxDetector, Requested};
+use photopersons_adapter_vision::{
+    AnchorConfig, ChannelOrder, ConfidenceMode, DetectorSettings, OnnxDetector, Requested,
+};
 use photopersons_domain::{FaceDetector, ImageFormat, ImageRef};
 
 /// Die Anker-Konfiguration, zu der das Fixture-Modell passt.
@@ -33,7 +35,22 @@ fn settings() -> DetectorSettings {
         nms_iou: 0.4,
         max_faces: 100,
         backend: Requested::Auto,
+        confidence: ConfidenceMode::Logits,
+        channel_order: ChannelOrder::Rgb,
     }
+}
+
+fn softmax_settings() -> DetectorSettings {
+    DetectorSettings {
+        confidence: ConfidenceMode::Softmax,
+        ..settings()
+    }
+}
+
+fn softmax_fixture() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("fixtures")
+        .join("detector-fixture-softmax.onnx")
 }
 
 fn fixture_path() -> PathBuf {
@@ -131,4 +148,65 @@ fn model_name_is_the_path() {
             .as_str()
             .ends_with("detector-fixture.onnx")
     );
+}
+
+// detector-accuracy AC-1: Ein Modell, das Softmax-Wahrscheinlichkeiten liefert,
+// wird als Softmax gelesen — die Zuversicht ist dann nahe 1, nicht 0,73 wie bei
+// der Logits-Formel.
+#[test]
+fn softmax_output_is_read_as_probability() {
+    let detector = OnnxDetector::load(softmax_fixture(), softmax_settings()).expect("Modell laden");
+    let bytes = png(64, 64);
+    let faces = detector
+        .detect(ImageRef::new(&bytes, ImageFormat::Png))
+        .expect("Erkennung");
+
+    assert_eq!(faces.len(), 1, "{faces:?}");
+    assert!(
+        faces[0].confidence() > 0.99,
+        "Softmax-Ausgabe muss als Wahrscheinlichkeit übernommen werden, war {}",
+        faces[0].confidence()
+    );
+}
+
+// detector-accuracy AC-1: Dasselbe Softmax-Modell mit der Logits-Formel
+// gelesen ergibt einen deutlich kleineren Wert — der Fehler, den dieses Feature
+// behebt, ist also tatsächlich messbar und nicht nur theoretisch.
+#[test]
+fn softmax_output_misread_as_logits_is_measurably_wrong() {
+    let mut wrong = softmax_settings();
+    wrong.confidence = ConfidenceMode::Logits;
+
+    let detector = OnnxDetector::load(softmax_fixture(), wrong).expect("Modell laden");
+    let bytes = png(64, 64);
+    let faces = detector
+        .detect(ImageRef::new(&bytes, ImageFormat::Png))
+        .expect("Erkennung");
+
+    assert_eq!(faces.len(), 1, "{faces:?}");
+    assert!(
+        faces[0].confidence() < 0.75,
+        "Mit der falschen Formel muss die Zuversicht deutlich kleiner sein, war {}",
+        faces[0].confidence()
+    );
+}
+
+// detector-accuracy AC-2: Die Kanalreihenfolge wirkt sich auf den Tensor aus.
+// Ein Bild mit klar verschiedenen Kanälen wird in beiden Reihenfolgen
+// vorverarbeitet; die Werte unterscheiden sich an derselben Stelle.
+#[test]
+fn channel_order_changes_the_tensor() {
+    use photopersons_adapter_vision::preprocess::prepare;
+
+    let pixels: Vec<u8> = (0..16 * 16).flat_map(|_| [10_u8, 20, 30]).collect();
+    let image = photopersons_adapter_vision::DecodedImage::new(16, 16, pixels).expect("Bild");
+
+    let rgb = prepare(&image, 16, [0.0; 3], [1.0; 3], ChannelOrder::Rgb).expect("rgb");
+    let bgr = prepare(&image, 16, [0.0; 3], [1.0; 3], ChannelOrder::Bgr).expect("bgr");
+
+    let channel = |values: &[f32], index: usize| values[index * 256];
+    assert_eq!(channel(&rgb.values, 0), 10.0, "RGB: Kanal 0 ist Rot");
+    assert_eq!(channel(&bgr.values, 0), 30.0, "BGR: Kanal 0 ist Blau");
+    assert_eq!(channel(&bgr.values, 1), 20.0, "Grün bleibt in der Mitte");
+    assert_eq!(channel(&bgr.values, 2), 10.0, "BGR: Kanal 2 ist Rot");
 }

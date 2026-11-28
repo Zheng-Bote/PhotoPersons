@@ -55,6 +55,7 @@ fn config_in(dir: &Path) -> PathBuf {
              [inference]\nbackend = \"cpu\"\n\n\
              [detector]\nsize = 32\nmean = [0.0, 0.0, 0.0]\nstd = [1.0, 1.0, 1.0]\n\
              score_threshold = 0.5\nnms_iou = 0.4\nmax_faces = 100\n\
+             confidence = \"logits\"\nchannel_order = \"rgb\"\n\
              strides = [8, 16, 32]\nmin_sizes = [[2.0, 4.0], [4.0, 8.0], [8.0, 16.0]]\n\
              aspect_ratios = [1.0]\nvariance = [0.1, 0.2]\n",
             database.display(),

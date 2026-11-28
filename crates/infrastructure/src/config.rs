@@ -153,13 +153,63 @@ pub struct Detector {
     pub aspect_ratios: Vec<f32>,
     /// Varianzen für Mittelpunkt und Größe.
     pub variance: [f32; 2],
+    /// Wie die Zuversicht aus der Modellausgabe zu lesen ist.
+    pub confidence: Confidence,
+    /// Kanalreihenfolge, die das Modell erwartet.
+    pub channel_order: Channel,
+}
+
+/// Auslegung der Zuversicht aus dem zweiten Modelltensor.
+///
+/// Die Referenzfamilie (biubug6/Pytorch_Retinaface) endet mit einer
+/// Softmax-Schicht; andere Exporte geben rohe Logits aus. Wer das verwechselt,
+/// bekommt plausible Zahlen mit falscher Skala.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Confidence {
+    /// Der zweite Wert je Anker ist bereits eine Wahrscheinlichkeit.
+    #[default]
+    Softmax,
+    /// Die beiden Werte sind rohe Logits.
+    Logits,
+}
+
+impl std::fmt::Display for Confidence {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Softmax => f.write_str("softmax"),
+            Self::Logits => f.write_str("logits"),
+        }
+    }
+}
+
+/// Reihenfolge der Farbkanäle im Modelltensor.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Channel {
+    /// Rot, Grün, Blau.
+    Rgb,
+    /// Blau, Grün, Rot — wie in der Referenzfamilie.
+    #[default]
+    Bgr,
+}
+
+impl std::fmt::Display for Channel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Rgb => f.write_str("rgb"),
+            Self::Bgr => f.write_str("bgr"),
+        }
+    }
 }
 
 impl Default for Detector {
     fn default() -> Self {
         Self {
             size: 640,
-            mean: [0.0, 0.0, 0.0],
+            // Mittelwert der Referenzfamilie, in der dort erwarteten
+            // Reihenfolge (BGR).
+            mean: [104.0, 117.0, 123.0],
             std: [1.0, 1.0, 1.0],
             score_threshold: 0.5,
             nms_iou: 0.4,
@@ -168,6 +218,8 @@ impl Default for Detector {
             min_sizes: [[16.0, 32.0], [64.0, 128.0], [256.0, 512.0]],
             aspect_ratios: vec![1.0],
             variance: [0.1, 0.2],
+            confidence: Confidence::Softmax,
+            channel_order: Channel::Bgr,
         }
     }
 }
@@ -437,6 +489,68 @@ quantum_acceleration = true
         let message = error.to_string();
         assert!(message.contains("unknown"), "{message}");
         assert!(message.contains("quantum_acceleration"), "{message}");
+        let _ = fs::remove_file(path);
+    }
+
+    // detector-accuracy AC-3: Ein unbekannter Wert für `confidence` oder
+    // `channel_order` wird gemeldet, mit Datei und Feld.
+    #[test]
+    fn unknown_detector_choice_names_file_and_field() {
+        let path = temp_file(
+            "detector-confidence",
+            r#"
+[detector]
+confidence = "sigmoid"
+"#,
+        );
+        let error = Config::load(&path).expect_err("unbekannter Wert");
+        let message = error.to_string();
+        assert!(message.contains("detector-confidence"), "{message}");
+        assert!(message.contains("confidence"), "{message}");
+        let _ = fs::remove_file(path);
+
+        let path = temp_file(
+            "detector-channel",
+            r#"
+[detector]
+channel_order = "ycbcr"
+"#,
+        );
+        let error = Config::load(&path).expect_err("unbekannter Wert");
+        let message = error.to_string();
+        assert!(message.contains("detector-channel"), "{message}");
+        assert!(message.contains("channel_order"), "{message}");
+        let _ = fs::remove_file(path);
+    }
+
+    // detector-accuracy AC-4: Die Defaults entsprechen der Referenzfamilie.
+    #[test]
+    fn detector_defaults_match_the_reference_family() {
+        let config = Config::default();
+        assert_eq!(config.detector.size, 640);
+        assert_eq!(config.detector.confidence, Confidence::Softmax);
+        assert_eq!(config.detector.channel_order, Channel::Bgr);
+        assert_eq!(config.detector.mean, [104.0, 117.0, 123.0]);
+        assert_eq!(config.detector.std, [1.0, 1.0, 1.0]);
+        assert_eq!(config.detector.strides, [8, 16, 32]);
+        assert_eq!(config.detector.variance, [0.1, 0.2]);
+    }
+
+    // detector-accuracy AC-3: Beide Werte lassen sich setzen und werden
+    // gelesen; die Auswahl ist keine stille Annahme.
+    #[test]
+    fn detector_choices_are_read_from_the_file() {
+        let path = temp_file(
+            "detector-choices",
+            r#"
+[detector]
+confidence = "logits"
+channel_order = "rgb"
+"#,
+        );
+        let config = Config::load(&path).expect("gültige Konfiguration");
+        assert_eq!(config.detector.confidence, Confidence::Logits);
+        assert_eq!(config.detector.channel_order, Channel::Rgb);
         let _ = fs::remove_file(path);
     }
 

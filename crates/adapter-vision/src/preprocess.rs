@@ -21,6 +21,43 @@
 use crate::decode::DecodedImage;
 use photopersons_domain::{FaceBox, VisionError};
 
+/// In welcher Reihenfolge die Farbkanäle an das Modell gehen.
+///
+/// Die Referenzfamilie liest mit OpenCV und rechnet deshalb in BGR; andere
+/// Exporte erwarten RGB. Die Reihenfolge gehört zum Modell, nicht zum Code —
+/// deshalb ist sie Konfiguration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChannelOrder {
+    /// Rot, Grün, Blau.
+    Rgb,
+    /// Blau, Grün, Rot.
+    Bgr,
+}
+
+impl ChannelOrder {
+    /// Bildet den Zielkanal auf den Quellkanal eines RGB-Pixels ab.
+    #[must_use]
+    pub const fn source_channel(self, target: usize) -> usize {
+        match (self, target) {
+            (Self::Rgb, index) => index,
+            // BGR: Zielkanal 0 kommt aus Rot (Quellindex 0), Zielkanal 2 aus
+            // Blau (Quellindex 2) — die Reihenfolge wird also gespiegelt.
+            (Self::Bgr, 0) => 2,
+            (Self::Bgr, 1) => 1,
+            (Self::Bgr, _) => 0,
+        }
+    }
+}
+
+impl std::fmt::Display for ChannelOrder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Rgb => f.write_str("rgb"),
+            Self::Bgr => f.write_str("bgr"),
+        }
+    }
+}
+
 /// Wie ein Bild auf die Modellgröße gebracht wird.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Letterbox {
@@ -169,6 +206,7 @@ pub fn prepare(
     size: u32,
     mean: [f32; 3],
     std: [f32; 3],
+    order: ChannelOrder,
 ) -> Result<ModelInput, VisionError> {
     if size == 0 || image.width() == 0 || image.height() == 0 {
         return Err(VisionError::Inference(
@@ -211,7 +249,9 @@ pub fn prepare(
             let pixel = image.pixel(source_x as u32, source_y as u32);
 
             for channel in 0..3 {
-                let raw = f32::from(pixel[channel]);
+                // Der Mittelwert ist in der Zielreihenfolge angegeben, also
+                // passend zum Modell; der Pixel liegt in RGB vor.
+                let raw = f32::from(pixel[order.source_channel(channel)]);
                 let normalized = (raw - mean[channel]) / std[channel];
                 values[channel * width * height + target_y * width + target_x] = normalized;
             }
@@ -242,7 +282,8 @@ mod tests {
     #[test]
     fn letterbox_keeps_aspect_ratio() {
         let image = solid(64, 32, [255, 0, 0]);
-        let input = prepare(&image, 32, [0.0; 3], [1.0; 3]).expect("Vorverarbeitung");
+        let input =
+            prepare(&image, 32, [0.0; 3], [1.0; 3], ChannelOrder::Rgb).expect("Vorverarbeitung");
 
         assert_eq!(input.size, 32);
         assert!((input.letterbox.scale() - 0.5).abs() < 1e-6);
@@ -266,7 +307,8 @@ mod tests {
     #[test]
     fn letterbox_round_trips_coordinates() {
         let image = solid(64, 32, [0, 0, 0]);
-        let input = prepare(&image, 32, [0.0; 3], [1.0; 3]).expect("Vorverarbeitung");
+        let input =
+            prepare(&image, 32, [0.0; 3], [1.0; 3], ChannelOrder::Rgb).expect("Vorverarbeitung");
         let letterbox = input.letterbox;
 
         // Eine Box, die im Modell (4, 12) beginnt und 8x8 groß ist, liegt im
@@ -284,7 +326,8 @@ mod tests {
     #[test]
     fn box_in_padding_is_rejected() {
         let image = solid(64, 32, [0, 0, 0]);
-        let input = prepare(&image, 32, [0.0; 3], [1.0; 3]).expect("Vorverarbeitung");
+        let input =
+            prepare(&image, 32, [0.0; 3], [1.0; 3], ChannelOrder::Rgb).expect("Vorverarbeitung");
         let area = ModelBox::new(0.0, 0.0, 4.0, 4.0);
         assert!(input.letterbox.to_image(area, 64, 32).is_err());
     }
@@ -294,8 +337,14 @@ mod tests {
     #[test]
     fn square_image_has_no_padding_and_is_normalised() {
         let image = solid(16, 16, [128, 64, 0]);
-        let input =
-            prepare(&image, 16, [128.0, 64.0, 0.0], [1.0, 1.0, 1.0]).expect("Vorverarbeitung");
+        let input = prepare(
+            &image,
+            16,
+            [128.0, 64.0, 0.0],
+            [1.0, 1.0, 1.0],
+            ChannelOrder::Rgb,
+        )
+        .expect("Vorverarbeitung");
         assert!((input.letterbox.pad_x() - 0.0).abs() < 1e-6);
         assert!((input.letterbox.pad_y() - 0.0).abs() < 1e-6);
         assert!((input.letterbox.scale() - 1.0).abs() < 1e-6);
