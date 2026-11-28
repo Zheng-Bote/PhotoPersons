@@ -4,8 +4,10 @@ status: draft
 archive-after:
 touches:
   - Cargo.toml
+  - Cargo.lock
   - crates/**
   - sdd.config.yaml
+  - README.md
 ---
 
 # PRD — Fotobestand scannen (`photo-scan`)
