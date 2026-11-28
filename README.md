@@ -25,11 +25,39 @@ Voraussetzung ist Rust 1.85 oder neuer (Edition 2024).
 photopersons --version
 photopersons                      # nutzt die Defaults
 photopersons --config meine.toml  # lädt eine Konfiguration
+photopersons scan ~/Bilder        # erfasst den Bestand
 ```
 
 Ein Lauf ohne Unterbefehl setzt Logging und Konfiguration auf und meldet das
-wirksame Backend. Pipeline-Unterbefehle gibt es noch nicht; sie entstehen mit
-ihren Features.
+wirksame Backend. `scan` erfasst Bilddateien; die übrigen Pipeline-Befehle
+(`cluster`, `recognize`, …) entstehen mit ihren Features.
+
+### Fotobestand erfassen
+
+```bash
+photopersons scan ~/Bilder ~/Sicherung
+```
+
+Der Befehl durchläuft die Verzeichnisse rekursiv, erkennt JPG, JPEG, PNG, WEBP,
+HEIF und HEIC (TIFF und AVIF zusätzlich), bildet je Datei einen SHA-256 und legt
+alles in SQLite ab. Dieselbe Datei unter mehreren Pfaden zählt einmal; die
+Zusammenfassung nennt, wie oft sie doppelt gefunden wurde.
+
+```text
+gefunden:       12480
+neu:            11903
+geändert:       12
+unverändert:    512
+duplikate:      53
+fehlgeschlagen: 0
+```
+
+Ein zweiter Lauf liest unveränderte Dateien nicht erneut: Größe und
+Änderungszeit genügen zur Entscheidung. Ein Abbruch ist unkritisch — was
+geschrieben ist, bleibt, der nächste Lauf ergänzt den Rest.
+
+Das Standard-Log nennt Zahlen, keine Pfade. Mit `--verbose` erscheinen die
+Pfade, damit sich Fehler zuordnen lassen.
 
 ## Konfiguration
 
@@ -75,9 +103,11 @@ weder Pfade, Bildinhalte, Embeddings noch Personennamen.
 ```
 crates/
   domain/                 Fachkern: Kennungen, Wertobjekte, Ports — ohne Infrastruktur
-  application/            Anwendungskontext; kennt nur Ports
+  application/            Anwendungsfälle; kennen nur Ports
   infrastructure/         Konfiguration (TOML) und Logging
-  adapter-persistence/    Persistenz-Adapter (derzeit flüchtig im Speicher)
+  adapter-persistence/    Bestand im Arbeitsspeicher (Tests, Werkzeuge)
+  adapter-sqlite/         Bestand in SQLite
+  adapter-scan/           Dateisystem: Bilder finden und hashen
   cli/                    Kommandozeile (clap)
 ```
 
