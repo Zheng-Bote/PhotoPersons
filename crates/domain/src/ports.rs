@@ -10,7 +10,8 @@ use crate::embedding::{Embedding, ModelName};
 use crate::error::{StorageError, VisionError};
 use crate::face::{FaceToEmbed, PhotoToProcess, StoredFace};
 use crate::geometry::{FaceBox, Landmarks};
-use crate::ids::{ClusterId, FaceId, PhotoId};
+use crate::ids::{ClusterId, FaceId, PersonId, PhotoId};
+use crate::person::{PersonName, StoredPerson};
 use crate::photo::Sha256Digest;
 use crate::scan::{ScanError, SourceFile, StoredFile};
 
@@ -465,6 +466,107 @@ pub trait ClusterStore: Send + Sync {
     ///
     /// Liefert [`StorageError::Unavailable`], wenn der Speicher nicht erreichbar ist.
     fn clusters(&self, model: &ModelName) -> Result<Vec<StoredCluster>, StorageError>;
+}
+
+/// Zugriff auf benannte Personen.
+///
+/// Der Vertrag trennt zwei Lebensdauern: Personen und ihre Gesichter sind
+/// dauerhaft, die Zuordnung einer Gruppe zu einer Person ist flüchtig. Ein
+/// Clustering-Lauf löscht Gruppen und legt sie neu an — ein Name darf daran
+/// nicht hängen, sonst zeigt er nach dem nächsten Lauf auf fremde Gesichter.
+///
+/// Deshalb schreibt nur [`Self::assign_cluster`] eine Zuordnung, und nur für
+/// eine Gruppenkennung, die gerade existiert.
+pub trait PersonStore: Send + Sync {
+    /// Sucht eine Person über ihren Namen.
+    ///
+    /// # Errors
+    ///
+    /// Liefert [`StorageError::Unavailable`], wenn der Speicher nicht erreichbar ist.
+    fn person_by_name(&self, name: &PersonName) -> Result<Option<PersonId>, StorageError>;
+
+    /// Legt eine Person an.
+    ///
+    /// # Errors
+    ///
+    /// Liefert [`StorageError::Conflict`], wenn der Name bereits vergeben ist.
+    fn create_person(&self, name: &PersonName) -> Result<PersonId, StorageError>;
+
+    /// Benennt eine Person um.
+    ///
+    /// # Errors
+    ///
+    /// Liefert [`StorageError::Conflict`], wenn der Name einer anderen Person
+    /// gehört, und [`StorageError::Unavailable`], wenn die Person unbekannt ist.
+    fn rename_person(&self, person: PersonId, name: &PersonName) -> Result<(), StorageError>;
+
+    /// Die Gesichter einer Gruppe.
+    ///
+    /// # Errors
+    ///
+    /// Liefert [`StorageError::Unavailable`], wenn der Speicher nicht erreichbar ist.
+    fn cluster_faces(&self, cluster: ClusterId) -> Result<Vec<FaceId>, StorageError>;
+
+    /// Ob es diese Gruppe gerade gibt.
+    ///
+    /// Eigene Abfrage statt Fehlerdeutung: Eine unbekannte Kennung ist ein
+    /// fachlicher Befund („diese Gruppe gibt es nicht"), ein nicht erreichbarer
+    /// Speicher ist ein technischer. Beides in eine Meldung zu legen würde den
+    /// Unterschied verwischen.
+    ///
+    /// # Errors
+    ///
+    /// Liefert [`StorageError::Unavailable`], wenn der Speicher nicht erreichbar ist.
+    fn has_cluster(&self, cluster: ClusterId) -> Result<bool, StorageError>;
+
+    /// Übernimmt die Gesichter einer Gruppe in eine Person.
+    ///
+    /// Setzt zusätzlich die Zuordnung der Gruppe. Ein Gesicht, das schon zu
+    /// einer anderen Person gehört, wird **nicht** übernommen: Die Methode
+    /// meldet die Anzahl der übernommenen Gesichter, damit der Unterschied
+    /// sichtbar wird.
+    ///
+    /// # Errors
+    ///
+    /// Liefert [`StorageError::Unavailable`], wenn Person oder Gruppe unbekannt sind.
+    fn assign_cluster(&self, cluster: ClusterId, person: PersonId) -> Result<usize, StorageError>;
+
+    /// Übernimmt Gesichter in eine Person, ohne eine Gruppe zu berühren.
+    ///
+    /// Ein Gesicht, das schon zu einer anderen Person gehört, bleibt dort. Die
+    /// Methode meldet die Anzahl der tatsächlich übernommenen Gesichter.
+    ///
+    /// # Errors
+    ///
+    /// Liefert [`StorageError::Unavailable`], wenn der Speicher nicht erreichbar ist.
+    fn add_faces(&self, person: PersonId, faces: &[FaceId]) -> Result<usize, StorageError>;
+
+    /// Übernimmt alle Gesichter der Quelle in das Ziel und entfernt die Quelle.
+    ///
+    /// # Errors
+    ///
+    /// Liefert [`StorageError::Unavailable`], wenn eine der Personen unbekannt
+    /// ist oder Quelle und Ziel gleich sind.
+    fn merge_persons(&self, target: PersonId, source: PersonId) -> Result<usize, StorageError>;
+
+    /// Alle Personen mit ihren Gesichtern, absteigend nach Anzahl.
+    ///
+    /// # Errors
+    ///
+    /// Liefert [`StorageError::Unavailable`], wenn der Speicher nicht erreichbar ist.
+    fn persons(&self) -> Result<Vec<StoredPerson>, StorageError>;
+
+    /// Personen, deren Gesichter in keiner Gruppe des Modells mehr vorkommen.
+    ///
+    /// Das ist die Abfrage hinter der Meldung nach einem Clustering-Lauf: Sie
+    /// benennt die Personen, die ihre Gruppen eingebüßt haben, statt sie zu
+    /// verschweigen.
+    ///
+    /// # Errors
+    ///
+    /// Liefert [`StorageError::Unavailable`], wenn der Speicher nicht erreichbar ist.
+    fn persons_without_cluster(&self, model: &ModelName)
+    -> Result<Vec<StoredPerson>, StorageError>;
 }
 
 #[cfg(test)]

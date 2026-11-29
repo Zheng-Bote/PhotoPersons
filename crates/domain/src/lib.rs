@@ -12,6 +12,7 @@ pub mod error;
 pub mod face;
 pub mod geometry;
 pub mod ids;
+pub mod person;
 pub mod photo;
 pub mod ports;
 pub mod scan;
@@ -24,10 +25,11 @@ pub use error::{DomainError, StorageError, VisionError};
 pub use face::{FaceToEmbed, PhotoToProcess, StoredFace};
 pub use geometry::{FaceBox, Landmark, Landmarks};
 pub use ids::{ClusterId, FaceId, PersonId, PhotoId};
+pub use person::{PersonName, StoredPerson};
 pub use photo::{PhotoPath, Sha256Digest};
 pub use ports::{
     ClusterStore, DetectedFace, EmbeddingScope, EmbeddingStore, FaceDetector, FaceEmbedder,
-    FaceStore, HashOutcome, ImageFormat, ImageLoader, ImageRef, PhotoRepository, PhotoSource,
-    StoredCluster,
+    FaceStore, HashOutcome, ImageFormat, ImageLoader, ImageRef, PersonStore, PhotoRepository,
+    PhotoSource, StoredCluster,
 };
 pub use scan::{ScanError, SourceFile, StoredFile};

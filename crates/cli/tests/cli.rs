@@ -122,3 +122,56 @@ fn log_does_not_leak_person_data() {
     assert!(!log.contains("Alice"), "{log}");
     assert!(!log.contains("Mustermann"), "{log}");
 }
+
+/// Legt eine Konfiguration auf eine frische Datenbank in einem Temp-Verzeichnis.
+fn empty_bestand() -> (tempfile::TempDir, String) {
+    let directory = tempfile::tempdir().expect("Verzeichnis");
+    let database = directory.path().join("bestand.sqlite");
+    let config = directory.path().join("photopersons.toml");
+    std::fs::write(
+        &config,
+        format!("[database]\npath = \"{}\"\n", database.display()),
+    )
+    .expect("Testkonfiguration schreiben");
+    (directory, config.display().to_string())
+}
+
+// person-assignment AC-6: Ohne benannte Personen meldet `persons` das ausdrücklich,
+// statt eine leere Tabelle mit Kopfzeile zu drucken.
+#[test]
+fn persons_on_empty_bestand_says_so() {
+    let (_directory, config) = empty_bestand();
+    let output = run(&["--config", &config, "persons"]);
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(stdout(&output).contains("keine personen benannt"));
+}
+
+// person-assignment AC-2: Eine unbekannte Gruppenkennung wird mit der Kennung im
+// Text abgelehnt — über den ganzen Weg vom Argument bis zur Meldung.
+#[test]
+fn assign_cluster_unknown_group_names_the_id() {
+    let (_directory, config) = empty_bestand();
+    let output = run(&["--config", &config, "assign-cluster", "42", "Anna"]);
+
+    assert!(!output.status.success());
+    let message = stderr(&output);
+    assert!(
+        message.contains("Die Gruppe 42 gibt es nicht."),
+        "{message}"
+    );
+}
+
+// person-assignment AC-2: Ein leerer Name wird abgelehnt, ohne den Bestand zu
+// verändern.
+#[test]
+fn assign_cluster_rejects_blank_name() {
+    let (_directory, config) = empty_bestand();
+    let output = run(&["--config", &config, "assign-cluster", "1", "   "]);
+
+    assert!(!output.status.success());
+    assert!(stderr(&output).contains("Personenname ist leer"));
+
+    let persons = run(&["--config", &config, "persons"]);
+    assert!(stdout(&persons).contains("keine personen benannt"));
+}

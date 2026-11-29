@@ -8,16 +8,18 @@
 //! Der Adapter ist der einzige Ort im Projekt, der `rusqlite` kennt. Der Kern
 //! sieht nur den Port (`constitution.md`, Architektur 1, 2 und 6).
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use photopersons_domain::{
     ClusterId, ClusterStore, DetectedFace, Embedding, EmbeddingScope, EmbeddingStore, FaceBox,
-    FaceId, FaceStore, FaceToEmbed, Landmarks, ModelName, PhotoId, PhotoRepository, PhotoToProcess,
-    Sha256Digest, StorageError, StoredCluster, StoredFace, StoredFile,
+    FaceId, FaceStore, FaceToEmbed, Landmarks, ModelName, PersonId, PersonName, PersonStore,
+    PhotoId, PhotoRepository, PhotoToProcess, Sha256Digest, StorageError, StoredCluster,
+    StoredFace, StoredFile, StoredPerson,
 };
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
 
 /// Schema-Version, die dieser Adapter anlegt und erwartet.
 ///
@@ -25,7 +27,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 /// 2 — erkannte Gesichter je Modell.
 /// 3 — Landmarken an den Gesichtern, Embeddings je Gesicht und Modell.
 /// 4 — Gruppen ähnlicher Gesichter.
-pub const SCHEMA_VERSION: i64 = 4;
+/// 5 — Personen: benannte Gruppen mit dauerhaftem Bestand.
+pub const SCHEMA_VERSION: i64 = 5;
 
 /// Fotobestand in einer SQLite-Datei.
 #[derive(Debug)]
@@ -211,28 +214,71 @@ fn migrate(connection: &Connection) -> Result<(), StorageError> {
     }
 
     if current < 4 {
-        connection
-            .execute_batch(
-                "BEGIN;
-                 CREATE TABLE IF NOT EXISTS clusters (
-                     id         INTEGER PRIMARY KEY,
-                     model      TEXT    NOT NULL,
-                     method     TEXT    NOT NULL,
-                     created_at INTEGER NOT NULL
-                 );
-                 CREATE TABLE IF NOT EXISTS cluster_members (
-                     cluster_id INTEGER NOT NULL REFERENCES clusters(id) ON DELETE CASCADE,
-                     face_id    INTEGER NOT NULL REFERENCES faces(id) ON DELETE CASCADE,
-                     PRIMARY KEY (cluster_id, face_id)
-                 );
-                 CREATE INDEX IF NOT EXISTS idx_clusters_model ON clusters(model);
-                 CREATE INDEX IF NOT EXISTS idx_cluster_members_face ON cluster_members(face_id);
-                 PRAGMA user_version = 4;
-                 COMMIT;",
-            )
-            .map_err(|error| unavailable(&error))?;
+        migrate_clusters(connection)?;
     }
 
+    // Schema 5: Personen.
+    if current < 5 {
+        migrate_persons(connection)?;
+    }
+
+    Ok(())
+}
+
+/// Legt Gruppen und ihre Mitglieder an (Schema 4).
+fn migrate_clusters(connection: &Connection) -> Result<(), StorageError> {
+    connection
+        .execute_batch(
+            "BEGIN;
+             CREATE TABLE IF NOT EXISTS clusters (
+                 id         INTEGER PRIMARY KEY,
+                 model      TEXT    NOT NULL,
+                 method     TEXT    NOT NULL,
+                 created_at INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS cluster_members (
+                 cluster_id INTEGER NOT NULL REFERENCES clusters(id) ON DELETE CASCADE,
+                 face_id    INTEGER NOT NULL REFERENCES faces(id) ON DELETE CASCADE,
+                 PRIMARY KEY (cluster_id, face_id)
+             );
+             CREATE INDEX IF NOT EXISTS idx_clusters_model ON clusters(model);
+             CREATE INDEX IF NOT EXISTS idx_cluster_members_face ON cluster_members(face_id);
+             PRAGMA user_version = 4;
+             COMMIT;",
+        )
+        .map_err(|error| unavailable(&error))?;
+    Ok(())
+}
+
+/// Legt Personen und die Zuordnung Gruppe → Person an (Schema 5).
+///
+/// Personen und ihre Gesichter sind dauerhaft, die Zuordnung gehört zur Gruppe
+/// und verschwindet mit ihr. Sie liegt deshalb in `clusters` und nicht in einer
+/// eigenen Tabelle: Ein Name, der eine Gruppenkennung überlebt, würde nach dem
+/// nächsten Lauf auf eine andere Gruppe zeigen — SQLite vergibt `rowid` nach
+/// dem Löschen neu.
+fn migrate_persons(connection: &Connection) -> Result<(), StorageError> {
+    connection
+        .execute_batch(
+            "BEGIN;
+             CREATE TABLE IF NOT EXISTS persons (
+                 id         INTEGER PRIMARY KEY,
+                 name       TEXT    NOT NULL,
+                 created_at INTEGER NOT NULL
+             );
+             CREATE UNIQUE INDEX IF NOT EXISTS idx_persons_name ON persons(name);
+             CREATE TABLE IF NOT EXISTS person_faces (
+                 person_id INTEGER NOT NULL REFERENCES persons(id) ON DELETE CASCADE,
+                 face_id   INTEGER NOT NULL UNIQUE REFERENCES faces(id) ON DELETE CASCADE,
+                 PRIMARY KEY (person_id, face_id)
+             );
+             CREATE INDEX IF NOT EXISTS idx_person_faces_person ON person_faces(person_id);
+             ALTER TABLE clusters ADD COLUMN person_id INTEGER REFERENCES persons(id);
+             CREATE INDEX IF NOT EXISTS idx_clusters_person ON clusters(person_id);
+             PRAGMA user_version = 5;
+             COMMIT;",
+        )
+        .map_err(|error| unavailable(&error))?;
     Ok(())
 }
 
@@ -464,23 +510,26 @@ impl FaceStore for SqlitePhotoRepository {
             .query_map(
                 params![i64::try_from(photo.get()).unwrap_or(0), model.as_str()],
                 |row| {
-                    let mut values = Vec::with_capacity(16);
-                    values.push(row.get::<_, i64>(0)?);
-                    for index in 1..6 {
+                    let mut values = Vec::with_capacity(5);
+                    for index in 0..5 {
                         values.push(row.get::<_, i64>(index)?);
                     }
+                    // `confidence` ist REAL. Sie als Ganzzahl zu lesen ließ jede
+                    // Abfrage mit Treffern scheitern — aufgefallen erst, als der
+                    // Adapter eigene Tests bekam.
+                    let confidence = row.get::<_, f64>(5)?;
                     let mut flat = Vec::with_capacity(10);
                     for index in 6..16 {
                         flat.push(row.get::<_, Option<f64>>(index)?);
                     }
-                    Ok((values, flat))
+                    Ok((values, confidence, flat))
                 },
             )
             .map_err(|error| unavailable(&error))?;
 
         let mut faces = Vec::new();
         for row in rows {
-            let (values, flat) = row.map_err(|error| unavailable(&error))?;
+            let (values, confidence, flat) = row.map_err(|error| unavailable(&error))?;
             let area = FaceBox::new(
                 u32::try_from(values[1]).unwrap_or(0),
                 u32::try_from(values[2]).unwrap_or(0),
@@ -491,7 +540,7 @@ impl FaceStore for SqlitePhotoRepository {
             // Die Zuversicht wurde als f64 gespeichert; sie stammt aus einem
             // f32 und kehrt dahin zurück.
             #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
-            let confidence = values[5] as f32;
+            let confidence = confidence as f32;
             let mut stored = StoredFace::new(photo, area, confidence, model.clone());
             if flat.iter().all(Option::is_some) {
                 // Landmarken wurden als f64 gespeichert; sie stammen aus einem
@@ -805,5 +854,709 @@ impl ClusterStore for SqlitePhotoRepository {
             }
         }
         Ok(clusters)
+    }
+}
+
+/// Verdichtet einen Constraint-Verstoß auf [`StorageError::Conflict`].
+///
+/// Ein doppelter Name ist ein fachlicher Konflikt, den die Anwendung als
+/// solchen behandeln soll — keine technische Störung.
+fn conflict_or(error: &rusqlite::Error) -> StorageError {
+    if let rusqlite::Error::SqliteFailure(failure, _) = error
+        && failure.code == ErrorCode::ConstraintViolation
+    {
+        return StorageError::Conflict;
+    }
+    unavailable(error)
+}
+
+fn person_id(value: i64) -> PersonId {
+    PersonId::new(u64::try_from(value).unwrap_or(0))
+}
+
+fn face_id(value: i64) -> FaceId {
+    FaceId::new(u64::try_from(value).unwrap_or(0))
+}
+
+/// Baut Personen aus Zeilen der Form (person, name, gesicht, foto).
+///
+/// Personen ohne Gesichter kommen mit leerem `gesicht` an; die Fotos werden
+/// über ein Set gezählt, damit ein Gesicht mit zwei Fundstellen nicht doppelt
+/// zählt.
+fn collect_persons(
+    rows: impl Iterator<Item = Result<(i64, String, Option<i64>, Option<i64>), rusqlite::Error>>,
+) -> Result<Vec<StoredPerson>, StorageError> {
+    let mut persons: Vec<(PersonId, PersonName, Vec<FaceId>, BTreeSet<i64>)> = Vec::new();
+
+    for row in rows {
+        let (person, name, face, photo) = row.map_err(|error| unavailable(&error))?;
+        let id = person_id(person);
+        if persons.last().map(|entry| entry.0) != Some(id) {
+            let name = PersonName::parse(&name)
+                .map_err(|error| StorageError::Unavailable(error.to_string()))?;
+            persons.push((id, name, Vec::new(), BTreeSet::new()));
+        }
+        if let Some(entry) = persons.last_mut() {
+            if let Some(face) = face {
+                entry.2.push(face_id(face));
+            }
+            if let Some(photo) = photo {
+                entry.3.insert(photo);
+            }
+        }
+    }
+
+    let mut stored: Vec<StoredPerson> = persons
+        .into_iter()
+        .map(|(id, name, faces, photos)| StoredPerson {
+            id,
+            name,
+            faces,
+            photos: u64::try_from(photos.len()).unwrap_or(0),
+        })
+        .collect();
+    stored.sort_by(|left, right| {
+        right
+            .faces
+            .len()
+            .cmp(&left.faces.len())
+            .then(left.id.cmp(&right.id))
+    });
+    Ok(stored)
+}
+
+impl PersonStore for SqlitePhotoRepository {
+    fn person_by_name(&self, name: &PersonName) -> Result<Option<PersonId>, StorageError> {
+        let connection = self.lock()?;
+        let found: Option<i64> = connection
+            .query_row(
+                "SELECT id FROM persons WHERE name = ?1",
+                params![name.as_str()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| unavailable(&error))?;
+        Ok(found.map(person_id))
+    }
+
+    fn create_person(&self, name: &PersonName) -> Result<PersonId, StorageError> {
+        let connection = self.lock()?;
+        connection
+            .execute(
+                "INSERT INTO persons (name, created_at) VALUES (?1, ?2)",
+                params![name.as_str(), now()],
+            )
+            .map_err(|error| conflict_or(&error))?;
+        Ok(person_id(connection.last_insert_rowid()))
+    }
+
+    fn rename_person(&self, person: PersonId, name: &PersonName) -> Result<(), StorageError> {
+        let connection = self.lock()?;
+        let changed = connection
+            .execute(
+                "UPDATE persons SET name = ?1 WHERE id = ?2",
+                params![name.as_str(), i64::try_from(person.get()).unwrap_or(0)],
+            )
+            .map_err(|error| conflict_or(&error))?;
+        if changed == 0 {
+            return Err(StorageError::Unavailable(format!(
+                "Die Person {person} gibt es nicht."
+            )));
+        }
+        Ok(())
+    }
+
+    fn cluster_faces(&self, cluster: ClusterId) -> Result<Vec<FaceId>, StorageError> {
+        let connection = self.lock()?;
+        let mut statement = connection
+            .prepare(
+                "SELECT face_id FROM cluster_members
+                  WHERE cluster_id = ?1
+                  ORDER BY face_id",
+            )
+            .map_err(|error| unavailable(&error))?;
+        let rows = statement
+            .query_map(params![i64::try_from(cluster.get()).unwrap_or(0)], |row| {
+                row.get::<_, i64>(0)
+            })
+            .map_err(|error| unavailable(&error))?;
+
+        let mut faces = Vec::new();
+        for row in rows {
+            faces.push(face_id(row.map_err(|error| unavailable(&error))?));
+        }
+        Ok(faces)
+    }
+
+    fn has_cluster(&self, cluster: ClusterId) -> Result<bool, StorageError> {
+        let connection = self.lock()?;
+        let exists: i64 = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM clusters WHERE id = ?1)",
+                params![i64::try_from(cluster.get()).unwrap_or(0)],
+                |row| row.get(0),
+            )
+            .map_err(|error| unavailable(&error))?;
+        Ok(exists != 0)
+    }
+
+    fn assign_cluster(&self, cluster: ClusterId, person: PersonId) -> Result<usize, StorageError> {
+        let mut connection = self.lock()?;
+        let transaction = connection
+            .transaction()
+            .map_err(|error| unavailable(&error))?;
+
+        let cluster_value = i64::try_from(cluster.get()).unwrap_or(0);
+        let person_value = i64::try_from(person.get()).unwrap_or(0);
+
+        let exists: i64 = transaction
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM persons WHERE id = ?1)",
+                params![person_value],
+                |row| row.get(0),
+            )
+            .map_err(|error| unavailable(&error))?;
+        if exists == 0 {
+            return Err(StorageError::Unavailable(format!(
+                "Die Person {person} gibt es nicht."
+            )));
+        }
+
+        transaction
+            .execute(
+                "UPDATE clusters SET person_id = ?1 WHERE id = ?2",
+                params![person_value, cluster_value],
+            )
+            .map_err(|error| unavailable(&error))?;
+
+        // `DO NOTHING` statt Überschreiben: Ein Gesicht, das schon zu einer
+        // anderen Person gehört, bleibt dort. Die Person, die es führt, wurde
+        // ausdrücklich benannt; eine zweite Benennung soll sie nicht aushebeln.
+        transaction
+            .execute(
+                "INSERT INTO person_faces (person_id, face_id)
+                 SELECT ?1, cm.face_id FROM cluster_members cm
+                  WHERE cm.cluster_id = ?2
+                 ON CONFLICT(face_id) DO NOTHING",
+                params![person_value, cluster_value],
+            )
+            .map_err(|error| unavailable(&error))?;
+
+        let taken: i64 = transaction
+            .query_row(
+                "SELECT COUNT(*) FROM cluster_members cm
+                   JOIN person_faces pf ON pf.face_id = cm.face_id
+                  WHERE cm.cluster_id = ?1 AND pf.person_id = ?2",
+                params![cluster_value, person_value],
+                |row| row.get(0),
+            )
+            .map_err(|error| unavailable(&error))?;
+
+        transaction.commit().map_err(|error| unavailable(&error))?;
+        Ok(usize::try_from(taken).unwrap_or(0))
+    }
+
+    fn add_faces(&self, person: PersonId, faces: &[FaceId]) -> Result<usize, StorageError> {
+        let mut connection = self.lock()?;
+        let transaction = connection
+            .transaction()
+            .map_err(|error| unavailable(&error))?;
+
+        let person_value = i64::try_from(person.get()).unwrap_or(0);
+        let mut added = 0_usize;
+        {
+            let mut insert = transaction
+                .prepare(
+                    "INSERT INTO person_faces (person_id, face_id) VALUES (?1, ?2)
+                     ON CONFLICT(face_id) DO NOTHING",
+                )
+                .map_err(|error| unavailable(&error))?;
+            for face in faces {
+                added += insert
+                    .execute(params![
+                        person_value,
+                        i64::try_from(face.get()).unwrap_or(0)
+                    ])
+                    .map_err(|error| unavailable(&error))?;
+            }
+        }
+
+        transaction.commit().map_err(|error| unavailable(&error))?;
+        Ok(added)
+    }
+
+    fn merge_persons(&self, target: PersonId, source: PersonId) -> Result<usize, StorageError> {
+        if target == source {
+            return Err(StorageError::Unavailable(format!(
+                "Person {target} lässt sich nicht mit sich selbst zusammenführen."
+            )));
+        }
+
+        let mut connection = self.lock()?;
+        let transaction = connection
+            .transaction()
+            .map_err(|error| unavailable(&error))?;
+
+        let target_value = i64::try_from(target.get()).unwrap_or(0);
+        let source_value = i64::try_from(source.get()).unwrap_or(0);
+
+        let exists: i64 = transaction
+            .query_row(
+                "SELECT COUNT(*) FROM persons WHERE id IN (?1, ?2)",
+                params![target_value, source_value],
+                |row| row.get(0),
+            )
+            .map_err(|error| unavailable(&error))?;
+        if exists != 2 {
+            let unknown = if exists == 1 {
+                "eine der Personen"
+            } else {
+                "beide Personen"
+            };
+            return Err(StorageError::Unavailable(format!(
+                "Zusammenführen nicht möglich: {unknown} gibt es nicht."
+            )));
+        }
+
+        let moved = transaction
+            .execute(
+                "UPDATE person_faces SET person_id = ?1 WHERE person_id = ?2",
+                params![target_value, source_value],
+            )
+            .map_err(|error| unavailable(&error))?;
+
+        transaction
+            .execute(
+                "UPDATE clusters SET person_id = ?1 WHERE person_id = ?2",
+                params![target_value, source_value],
+            )
+            .map_err(|error| unavailable(&error))?;
+
+        transaction
+            .execute("DELETE FROM persons WHERE id = ?1", params![source_value])
+            .map_err(|error| unavailable(&error))?;
+
+        transaction.commit().map_err(|error| unavailable(&error))?;
+        Ok(moved)
+    }
+
+    fn persons(&self) -> Result<Vec<StoredPerson>, StorageError> {
+        let connection = self.lock()?;
+        let mut statement = connection
+            .prepare(
+                "SELECT p.id, p.name, pf.face_id, f.photo_id
+                   FROM persons p
+                   LEFT JOIN person_faces pf ON pf.person_id = p.id
+                   LEFT JOIN faces f ON f.id = pf.face_id
+                  ORDER BY p.id, pf.face_id",
+            )
+            .map_err(|error| unavailable(&error))?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<i64>>(2)?,
+                    row.get::<_, Option<i64>>(3)?,
+                ))
+            })
+            .map_err(|error| unavailable(&error))?;
+
+        collect_persons(rows)
+    }
+
+    fn persons_without_cluster(
+        &self,
+        model: &ModelName,
+    ) -> Result<Vec<StoredPerson>, StorageError> {
+        let connection = self.lock()?;
+        let mut statement = connection
+            .prepare(
+                "SELECT p.id, p.name, pf.face_id, f.photo_id
+                   FROM persons p
+                   JOIN person_faces pf ON pf.person_id = p.id
+                   LEFT JOIN faces f ON f.id = pf.face_id
+                  WHERE NOT EXISTS (
+                      SELECT 1 FROM cluster_members cm
+                        JOIN clusters c ON c.id = cm.cluster_id
+                       WHERE c.model = ?1 AND cm.face_id = pf.face_id
+                  )
+                  ORDER BY p.id, pf.face_id",
+            )
+            .map_err(|error| unavailable(&error))?;
+        let rows = statement
+            .query_map(params![model.as_str()], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<i64>>(2)?,
+                    row.get::<_, Option<i64>>(3)?,
+                ))
+            })
+            .map_err(|error| unavailable(&error))?;
+
+        collect_persons(rows)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use photopersons_domain::{FaceBox, PersonName};
+
+    fn repo() -> SqlitePhotoRepository {
+        SqlitePhotoRepository::open_in_memory().expect("Bestand")
+    }
+
+    fn digest(seed: u8) -> Sha256Digest {
+        let hex = format!("{seed:02x}").repeat(32);
+        Sha256Digest::from_hex(&hex).expect("Prüfsumme")
+    }
+
+    fn model() -> ModelName {
+        ModelName::new("arcface.onnx").expect("Modell")
+    }
+
+    fn photo(repo: &SqlitePhotoRepository, seed: u8) -> PhotoId {
+        repo.upsert_photo(&digest(seed), 1024).expect("Foto")
+    }
+
+    fn faces(repo: &SqlitePhotoRepository, photo: PhotoId, count: usize) -> Vec<FaceId> {
+        let area = FaceBox::new(0, 0, 10, 10).expect("Bereich");
+        let detected: Vec<DetectedFace> =
+            (0..count).map(|_| DetectedFace::new(area, 0.9)).collect();
+        repo.save_faces(photo, &model(), &detected)
+            .expect("Gesichter");
+        repo.faces_of(photo, &model())
+            .expect("Gesichter")
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect()
+    }
+
+    fn person_name(value: &str) -> PersonName {
+        PersonName::parse(value).expect("Name")
+    }
+
+    // person-assignment AC-1: Ein Bestand mit Schema 4 wird auf 5 gehoben und
+    // behält Fotos, Gesichter und Gruppen; die Personentabellen entstehen.
+    #[test]
+    fn schema_five_migrates_without_loss() {
+        let directory = tempfile::tempdir().expect("Verzeichnis");
+        let path = directory.path().join("bestand.sqlite");
+
+        {
+            // Der alte Stand, unabhängig vom heutigen Code aufgebaut: Genau
+            // darum geht es — ein Bestand, den diese Version nicht angelegt hat.
+            let connection = Connection::open(&path).expect("alte Datenbank");
+            connection
+                .execute_batch(
+                    "BEGIN;
+                     CREATE TABLE photos (
+                         id INTEGER PRIMARY KEY, sha256 TEXT NOT NULL UNIQUE,
+                         size_bytes INTEGER NOT NULL, created_at INTEGER NOT NULL);
+                     CREATE TABLE photo_files (
+                         path TEXT PRIMARY KEY,
+                         photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+                         size_bytes INTEGER NOT NULL, modified INTEGER NOT NULL,
+                         last_seen INTEGER NOT NULL);
+                     CREATE TABLE faces (
+                         id INTEGER PRIMARY KEY,
+                         photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+                         x INTEGER NOT NULL, y INTEGER NOT NULL,
+                         width INTEGER NOT NULL, height INTEGER NOT NULL,
+                         confidence REAL NOT NULL, model TEXT NOT NULL,
+                         created_at INTEGER NOT NULL);
+                     CREATE TABLE clusters (
+                         id INTEGER PRIMARY KEY, model TEXT NOT NULL,
+                         method TEXT NOT NULL, created_at INTEGER NOT NULL);
+                     CREATE TABLE cluster_members (
+                         cluster_id INTEGER NOT NULL REFERENCES clusters(id) ON DELETE CASCADE,
+                         face_id INTEGER NOT NULL REFERENCES faces(id) ON DELETE CASCADE,
+                         PRIMARY KEY (cluster_id, face_id));
+                     INSERT INTO photos VALUES (1, 'aa', 10, 0);
+                     INSERT INTO faces (id, photo_id, x, y, width, height, confidence, model, created_at)
+                         VALUES (1, 1, 0, 0, 5, 5, 0.9, 'arcface.onnx', 0),
+                                (2, 1, 0, 0, 5, 5, 0.9, 'arcface.onnx', 0);
+                     INSERT INTO clusters VALUES (1, 'arcface.onnx', 'dbscan', 0);
+                     INSERT INTO cluster_members VALUES (1, 1), (1, 2);
+                     PRAGMA user_version = 4;
+                     COMMIT;",
+                )
+                .expect("alter Stand");
+        }
+
+        let repository = SqlitePhotoRepository::open(&path).expect("Migration");
+
+        assert_eq!(repository.schema_version(), Ok(SCHEMA_VERSION));
+        assert_eq!(repository.count(), Ok(1), "Foto bleibt");
+        assert_eq!(repository.count_faces(), Ok(2), "Gesichter bleiben");
+        assert_eq!(
+            repository.clusters(&model()).expect("Gruppen").len(),
+            1,
+            "Gruppe bleibt"
+        );
+        assert_eq!(
+            repository.persons().expect("Personen"),
+            Vec::new(),
+            "keine Person erfunden"
+        );
+    }
+
+    // person-assignment AC-3: Ein Name ist eindeutig; ein zweiter Versuch mit
+    // demselben Namen meldet einen Konflikt statt eine zweite Person anzulegen.
+    #[test]
+    fn name_is_unique() {
+        let repository = repo();
+        let anna = repository
+            .create_person(&person_name("Anna"))
+            .expect("Person");
+
+        assert_eq!(
+            repository.person_by_name(&person_name("Anna")),
+            Ok(Some(anna))
+        );
+        assert_eq!(
+            repository.create_person(&person_name("Anna")),
+            Err(StorageError::Conflict)
+        );
+        assert_eq!(repository.persons().expect("Personen").len(), 1);
+    }
+
+    // person-assignment AC-3: Namen werden exakt verglichen. „anna" ist eine
+    // eigene Person, keine Schreibweise von „Anna".
+    #[test]
+    fn names_are_distinct_by_spelling() {
+        let repository = repo();
+        repository
+            .create_person(&person_name("Anna"))
+            .expect("Person");
+        repository
+            .create_person(&person_name("anna"))
+            .expect("Person");
+        assert_eq!(repository.persons().expect("Personen").len(), 2);
+    }
+
+    // person-assignment AC-4: Ein Name, der einer anderen Person gehört, wird
+    // abgelehnt; der alte Name der umzubenennenden Person bleibt gültig.
+    #[test]
+    fn rename_to_taken_name_keeps_old_name() {
+        let repository = repo();
+        repository
+            .create_person(&person_name("Anna"))
+            .expect("Person");
+        let bernd = repository
+            .create_person(&person_name("Bernd"))
+            .expect("Person");
+
+        assert_eq!(
+            repository.rename_person(bernd, &person_name("Anna")),
+            Err(StorageError::Conflict)
+        );
+        assert_eq!(
+            repository.person_by_name(&person_name("Bernd")),
+            Ok(Some(bernd)),
+            "der alte Name gilt weiter"
+        );
+    }
+
+    // person-assignment AC-5: Beim Zusammenführen wandern alle Gesichter ins
+    // Ziel, ein doppeltes Gesicht bleibt genau einmal, die Quelle verschwindet.
+    #[test]
+    fn merge_moves_faces_once_and_removes_source() {
+        let repository = repo();
+        let first = photo(&repository, 1);
+        let second = photo(&repository, 2);
+        let a = faces(&repository, first, 2);
+        let b = faces(&repository, second, 1);
+
+        let anna = repository
+            .create_person(&person_name("Anna"))
+            .expect("Person");
+        let doppel = repository
+            .create_person(&person_name("Doppel"))
+            .expect("Person");
+        repository.add_faces(anna, &a).expect("Gesichter");
+        repository.add_faces(doppel, &b).expect("Gesichter");
+
+        let moved = repository
+            .merge_persons(anna, doppel)
+            .expect("Zusammenführen");
+
+        assert_eq!(moved, 1, "ein Gesicht wandert");
+        assert_eq!(
+            repository.person_by_name(&person_name("Doppel")),
+            Ok(None),
+            "Quelle ist weg"
+        );
+        let persons = repository.persons().expect("Personen");
+        assert_eq!(persons.len(), 1);
+        assert_eq!(persons[0].id, anna);
+        assert_eq!(persons[0].face_count(), 3, "zwei bleiben, eines kommt dazu");
+    }
+
+    // person-assignment AC-5: Personen ohne Gesichter entstehen beim
+    // Zusammenführen nicht; ein leeres Ziel nimmt die Gesichter der Quelle auf.
+    #[test]
+    fn merge_into_empty_person_takes_all_faces() {
+        let repository = repo();
+        let first = photo(&repository, 1);
+        let a = faces(&repository, first, 2);
+
+        let leer = repository
+            .create_person(&person_name("Leer"))
+            .expect("Person");
+        let voll = repository
+            .create_person(&person_name("Voll"))
+            .expect("Person");
+        repository.add_faces(voll, &a).expect("Gesichter");
+
+        assert_eq!(repository.merge_persons(leer, voll), Ok(2));
+        let persons = repository.persons().expect("Personen");
+        assert_eq!(persons.len(), 1);
+        assert_eq!(persons[0].id, leer);
+        assert_eq!(persons[0].face_count(), 2);
+    }
+
+    // person-assignment AC-6: Personen werden absteigend nach Gesichtern
+    // gemeldet, die Fotos werden je Person gezählt, nicht je Gesicht.
+    #[test]
+    fn persons_lists_counts_descending() {
+        let repository = repo();
+        let first = photo(&repository, 1);
+        let second = photo(&repository, 2);
+        let a = faces(&repository, first, 2);
+        let b = faces(&repository, second, 1);
+
+        let klein = repository
+            .create_person(&person_name("Klein"))
+            .expect("Person");
+        let gross = repository
+            .create_person(&person_name("Groß"))
+            .expect("Person");
+        repository.add_faces(klein, &b).expect("Gesichter");
+        repository.add_faces(gross, &a).expect("Gesichter");
+
+        let persons = repository.persons().expect("Personen");
+        assert_eq!(persons.len(), 2);
+        assert_eq!(persons[0].name.as_str(), "Groß", "größte zuerst");
+        assert_eq!(persons[0].face_count(), 2);
+        assert_eq!(persons[1].name.as_str(), "Klein");
+        assert_eq!(persons[1].face_count(), 1);
+    }
+
+    // person-assignment AC-6: Zwei Gesichter auf demselben Foto zählen als ein
+    // Foto, nicht als zwei.
+    #[test]
+    fn photos_are_counted_once_per_person() {
+        let repository = repo();
+        let first = photo(&repository, 1);
+        let a = faces(&repository, first, 2);
+
+        let anna = repository
+            .create_person(&person_name("Anna"))
+            .expect("Person");
+        repository.add_faces(anna, &a).expect("Gesichter");
+
+        let persons = repository.persons().expect("Personen");
+        assert_eq!(persons[0].face_count(), 2);
+        assert_eq!(persons[0].photos, 1);
+    }
+
+    // person-assignment AC-8: Eine Gruppenkennung ist eine Momentaufnahme.
+    // Nach einem erneuten Clustering bezeichnet dieselbe Kennung andere
+    // Gesichter — und das darf keine bestehende Person umbenennen oder ihre
+    // Gesichter übernehmen.
+    #[test]
+    fn reclustered_id_does_not_rename_old_person() {
+        let repository = repo();
+        let first = photo(&repository, 1);
+        let all = faces(&repository, first, 3);
+        let (left, right) = (vec![all[0], all[1]], vec![all[2]]);
+
+        repository
+            .replace_clusters(&model(), "dbscan", &[left, right.clone()])
+            .expect("Gruppen");
+        let anna = repository
+            .create_person(&person_name("Anna"))
+            .expect("Person");
+        repository
+            .assign_cluster(ClusterId::new(1), anna)
+            .expect("Zuordnung");
+
+        // Neu clustern: nur noch eine Gruppe, und die enthält Annas Gesichter nicht.
+        repository
+            .replace_clusters(&model(), "dbscan", std::slice::from_ref(&right))
+            .expect("Gruppen");
+
+        let persons = repository.persons().expect("Personen");
+        assert_eq!(persons.len(), 1);
+        assert_eq!(persons[0].name.as_str(), "Anna", "Name bleibt");
+        assert_eq!(
+            persons[0].face_count(),
+            2,
+            "Anna behält ihre Gesichter, obwohl keine Gruppe sie mehr führt"
+        );
+
+        // Kennung 1 bezeichnet jetzt eine andere Gruppe. Sie einer neuen Person
+        // zuzuschlagen darf Anna nicht berühren.
+        let bernd = repository
+            .create_person(&person_name("Bernd"))
+            .expect("Person");
+        repository
+            .assign_cluster(ClusterId::new(1), bernd)
+            .expect("Zuordnung");
+
+        let persons = repository.persons().expect("Personen");
+        let anna_after = persons
+            .iter()
+            .find(|person| person.id == anna)
+            .expect("Anna");
+        assert_eq!(anna_after.name.as_str(), "Anna");
+        assert_eq!(anna_after.face_count(), 2, "keine fremden Gesichter");
+    }
+
+    // person-assignment AC-7: Personen, deren Gesichter in keiner Gruppe des
+    // Modells mehr liegen, werden gefunden — nach Kennung, ohne sie zu verlieren.
+    #[test]
+    fn persons_without_cluster_are_named() {
+        let repository = repo();
+        let first = photo(&repository, 1);
+        let all = faces(&repository, first, 2);
+
+        repository
+            .replace_clusters(&model(), "dbscan", std::slice::from_ref(&all))
+            .expect("Gruppen");
+        let anna = repository
+            .create_person(&person_name("Anna"))
+            .expect("Person");
+        repository
+            .assign_cluster(ClusterId::new(1), anna)
+            .expect("Zuordnung");
+
+        assert_eq!(
+            repository.persons_without_cluster(&model()),
+            Ok(Vec::new()),
+            "solange die Gruppe steht, ist Anna nicht verloren"
+        );
+
+        repository
+            .replace_clusters(&model(), "dbscan", &[vec![all[0]]])
+            .expect("Gruppen");
+
+        let orphans = repository
+            .persons_without_cluster(&model())
+            .expect("Personen");
+        assert_eq!(orphans.len(), 1);
+        assert_eq!(orphans[0].name.as_str(), "Anna");
+    }
+
+    // person-assignment AC-2: Eine unbekannte Gruppenkennung wird als solche
+    // gemeldet, nicht als nicht erreichbarer Speicher.
+    #[test]
+    fn has_cluster_distinguishes_missing_group() {
+        let repository = repo();
+        assert_eq!(repository.has_cluster(ClusterId::new(99)), Ok(false));
+        assert_eq!(repository.cluster_faces(ClusterId::new(99)), Ok(Vec::new()));
     }
 }
