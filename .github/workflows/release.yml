@@ -1,0 +1,127 @@
+name: release
+
+# Artefakte entstehen nur bei einem Tag, nicht bei jedem Push: Ein Paket ohne
+# Version ist keines, und ein Tag ist die einzige Stelle, an der die Version
+# feststeht.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    name: package (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Jedes Ziel wird auf seiner eigenen Plattform gebaut. ONNX Runtime
+          # lädt `ort-sys` beim Bauen nach und ist plattformspezifisch; eine
+          # Kreuzkompilierung wäre eine Zusage ohne Prüfung.
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: macos-latest
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      # Ohne diesen Cache lädt jeder Lauf dieselben ~30 MB ONNX Runtime.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ort
+          key: ort-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ort-${{ runner.os }}-
+
+      - name: Release-Bau
+        run: cargo build --release --workspace
+
+      - name: Version aus dem Tag
+        id: version
+        run: echo "value=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Paketieren
+        run: |
+          tools/package.sh \
+            --binary target/release/photopersons \
+            --version "${{ steps.version.outputs.value }}" \
+            --target "${{ matrix.target }}" \
+            --out dist
+
+      # Belegt, dass das .deb ein .deb ist — auf macOS gibt es kein dpkg-deb,
+      # deshalb steht die Prüfung dort, wo es eines gibt.
+      - name: .deb prüfen
+        if: contains(matrix.target, 'linux')
+        run: |
+          for deb in dist/*.deb; do
+            echo "== $deb"
+            dpkg-deb --info "$deb"
+            dpkg-deb --contents "$deb"
+          done
+
+      - name: Prüfsummen belegen
+        run: ( cd dist && shasum -a 256 -c SHA256SUMS 2>/dev/null || sha256sum -c SHA256SUMS )
+
+      # Die Formel entsteht aus der Vorlage, damit ihre Prüfsumme zur
+      # ausgelieferten Datei passt und niemand sie von Hand einsetzt.
+      - name: Homebrew-Formel erzeugen
+        if: contains(matrix.target, 'apple-darwin')
+        run: |
+          version="${{ steps.version.outputs.value }}"
+          archive="photopersons-${version}-${{ matrix.target }}.tar.gz"
+          sha="$(cut -d' ' -f1 "dist/SHA256SUMS")"
+          sed -e "s/@VERSION@/${version}/g" \
+              -e "s/@SHA256@/${sha}/g" \
+              -e "s/@ARCHIVE@/${archive}/g" \
+              packaging/homebrew/photopersons.rb.in > "dist/photopersons.rb"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: publish
+    needs: package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: package-*
+          merge-multiple: true
+
+      # Eine Prüfsummendatei für das ganze Release, nicht eine je Plattform:
+      # Wer herunterlädt, will eine Datei prüfen, nicht zwei.
+      - name: Gemeinsame Prüfsummen
+        run: |
+          # Die Dateien der Einzeljobs zählen nicht mit — sonst stünde die
+          # Prüfsumme einer Prüfsummendatei in der Prüfsummendatei.
+          rm -f dist/SHA256SUMS
+          find dist -maxdepth 1 -type f -name 'photopersons*' -exec sha256sum {} + \
+            | sed 's#dist/##' | sort -k2 > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: An das Release hängen
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            # Vor 1.0 ist jedes Release eine Vorabversion: gemessene Qualität
+            # fehlt, und ein reguläres Release würde das verschweigen.
+            major="${TAG#v}"; major="${major%%.*}"
+            if [ "$major" = "0" ]; then
+              gh release create "$TAG" --title "$TAG" --generate-notes --prerelease
+            else
+              gh release create "$TAG" --title "$TAG" --generate-notes
+            fi
+          fi
+          gh release upload "$TAG" dist/* SHA256SUMS --clobber

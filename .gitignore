@@ -5,6 +5,7 @@ Examples/
 
 # Build-Ausgaben
 /target/
+/dist/
 
 # macOS
 .DS_Store

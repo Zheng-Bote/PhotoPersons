@@ -3,10 +3,56 @@
 Lokale Gesichtserkennung für große Fotobestände. Kein Netzwerk, keine Cloud,
 keine Telemetrie: Fotos, Embeddings und Namen bleiben auf dem Gerät.
 
-Der aktuelle Stand ist das Grundgerüst: Workspace, Schichtgrenzen, Ports,
-Konfiguration und Logging. Die Pipeline (Scan, Detektion, Embedding,
-Clustering, Zuordnung, Erkennung) entsteht in den folgenden Features; die
-Reihenfolge steht in [`docs/notes/roadmap.md`](docs/notes/roadmap.md).
+Die Pipeline läuft Ende-zu-Ende: erfassen, Gesichter finden, Vektoren
+berechnen, gruppieren, Personen benennen, neue Fotos zuordnen, ausgeben.
+Stand und Grenzen stehen in [`docs/notes/status-2026-11-29.md`](docs/notes/status-2026-11-29.md),
+die Architektur in [`docs/arc42.md`](docs/arc42.md).
+
+## Installieren
+
+Fertige Pakete hängen am [Release](https://github.com/Zheng-Bote/PhotoPersons/releases).
+**Die Modelle sind nicht im Paket enthalten** — weder im Tarball noch im `.deb`.
+Das Programm startet ohne sie, aber `detect` und `embed` brauchen sie; woher sie
+kommen, steht unter [Modelle](#modelle).
+
+**macOS (Apple Silicon):**
+
+```bash
+curl -LO https://github.com/Zheng-Bote/PhotoPersons/releases/latest/download/photopersons-0.1.0-aarch64-apple-darwin.tar.gz
+curl -LO https://github.com/Zheng-Bote/PhotoPersons/releases/latest/download/SHA256SUMS
+shasum -a 256 -c SHA256SUMS --ignore-missing
+tar -xzf photopersons-0.1.0-aarch64-apple-darwin.tar.gz
+sudo install -m 755 photopersons-0.1.0-aarch64-apple-darwin/photopersons /usr/local/bin/
+```
+
+Das Binary ist nicht signiert. macOS hängt beim Herunterladen ein
+Quarantäne-Merkmal an; ohne Signatur verweigert Gatekeeper den Start. Wer dem
+Archiv aus dem Release traut, entfernt es ausdrücklich:
+
+```bash
+xattr -d com.apple.quarantine /usr/local/bin/photopersons
+```
+
+Ohne diesen Schritt meldet macOS „kann nicht geöffnet werden, da der Entwickler
+nicht verifiziert werden kann" — das ist die Signaturlücke, kein Fehler des
+Programms.
+
+**Debian und Ubuntu:**
+
+```bash
+curl -LO https://github.com/Zheng-Bote/PhotoPersons/releases/latest/download/photopersons_0.1.0_amd64.deb
+sudo dpkg -i photopersons_0.1.0_amd64.deb
+```
+
+Das Paket bindet die glibc der Bauumgebung. Auf einem älteren System fehlt eine
+Symbolversion, und `dpkg` bricht mit einer Abhängigkeitsmeldung ab — dann hilft
+nur ein eigener Bau auf der Zielplattform.
+
+**Homebrew** ist vorbereitet, aber noch nicht verfügbar: Es gibt keinen Tap. Die
+Formel liegt jedem Release als `photopersons.rb` bei und wird in einen Tap
+kopiert, sobald es einen gibt.
+
+**Aus dem Quelltext** geht immer:
 
 ## Bauen und prüfen
 
@@ -20,6 +66,20 @@ cargo fmt --all -- --check
 Voraussetzung ist Rust 1.85 oder neuer (Edition 2024). Unter macOS braucht es
 **macOS 13.4 oder neuer**: Die vorgebaute ONNX Runtime verlangt diese
 Mindestversion, `.cargo/config.toml` setzt sie.
+
+Ein eigenes Paket baut `tools/package.sh` — dasselbe Werkzeug, das der
+Release-Workflow benutzt:
+
+```bash
+cargo build --release --workspace
+tools/package.sh --binary target/release/photopersons \
+                 --version 0.1.0 \
+                 --target aarch64-apple-darwin \
+                 --out dist
+```
+
+Für einen Linux-Zweig entsteht zusätzlich ein `.deb`. Zwei Läufe über dasselbe
+Binary ergeben bytegleiche Dateien.
 
 ## Benutzen
 
@@ -261,9 +321,13 @@ Im Export stehen **keine** Vektoren, keine Bildbereiche und keine EXIF-Daten.
 Enthalten sind Personennamen und Dateipfade; das ist der Zweck des Befehls und
 zugleich der Grund, ihn nur dorthin zu schreiben, wo er hin soll.
 
-**Ein Modell wird nicht mitgeliefert.** Es muss als ONNX-Datei vorliegen, und
-der Pfad steht in `models.detector`. Fehlt sie, endet der Befehl mit einer
-Meldung, die den erwarteten Pfad nennt.
+## Modelle
+
+**Ein Modell wird nicht mitgeliefert** — weder im Repository noch im Paket. Es
+muss als ONNX-Datei vorliegen; die Pfade stehen in `models.detector` und
+`models.embedding`. Fehlt eine Datei, endet der Befehl mit einer Meldung, die
+den erwarteten Pfad nennt. Herkunft und Lizenz der Gewichte stehen in
+[`NOTICE`](NOTICE).
 
 **Bauen braucht Netz.** ONNX Runtime wird beim Bauen nachgeladen; ohne Netz
 schlägt `cargo build` fehl (siehe `docs/adr/0001`).
