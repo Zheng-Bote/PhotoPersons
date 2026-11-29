@@ -1,6 +1,6 @@
 ---
 feature: person-assignment
-status: draft
+status: archived
 archive-after:
 touches:
   - Cargo.toml
