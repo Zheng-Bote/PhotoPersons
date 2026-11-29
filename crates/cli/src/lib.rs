@@ -19,9 +19,11 @@ use photopersons_adapter_vision::{
 };
 use photopersons_application::{
     Application, ClusterService, ClusterSummary, DetectService, DetectSummary, EmbedService,
-    EmbedSummary, ScanService, ScanSummary,
+    EmbedSummary, PersonService, ScanService, ScanSummary,
 };
-use photopersons_domain::{FaceDetector, FaceEmbedder, ScanError, StorageError, VisionError};
+use photopersons_domain::{
+    ClusterId, FaceDetector, FaceEmbedder, PersonId, ScanError, StorageError, VisionError,
+};
 use photopersons_infrastructure::{
     Channel, Confidence, Config, ConfigError, LogError, LogFormat, Method,
 };
@@ -72,6 +74,35 @@ pub enum Command {
     Embed,
     /// Gruppiert die Gesichter nach Ähnlichkeit.
     Cluster,
+    /// Benennt eine Gruppe und macht aus ihr eine Person.
+    AssignCluster {
+        /// Kennung der Gruppe.
+        #[arg(value_name = "ID")]
+        cluster: u64,
+        /// Name der Person; ein bereits vergebener Name hängt die Gruppe an.
+        #[arg(value_name = "NAME")]
+        name: String,
+    },
+    /// Zeigt die benannten Personen mit Gesichtern und Fotos.
+    Persons,
+    /// Benennt eine Person um.
+    RenamePerson {
+        /// Kennung der Person.
+        #[arg(value_name = "ID")]
+        person: u64,
+        /// Neuer Name.
+        #[arg(value_name = "NAME")]
+        name: String,
+    },
+    /// Führt zwei Personen zusammen; die Quelle verschwindet.
+    MergePersons {
+        /// Person, die bleibt.
+        #[arg(value_name = "ZIEL")]
+        target: u64,
+        /// Person, die übernommen und entfernt wird.
+        #[arg(value_name = "QUELLE")]
+        source: u64,
+    },
 }
 
 /// Ausgabeformat des Logs auf der Kommandozeile.
@@ -120,6 +151,8 @@ pub enum CliError {
     Embed(photopersons_application::EmbedError),
     /// Das Gruppieren ist gescheitert.
     Cluster(photopersons_application::ClusterError),
+    /// Das Arbeiten mit Personen ist gescheitert.
+    Person(photopersons_application::PersonError),
     /// Das Modell ließ sich nicht laden.
     Vision(VisionError),
 }
@@ -135,6 +168,7 @@ impl std::fmt::Display for CliError {
             Self::Detect(error) => write!(f, "{error}"),
             Self::Embed(error) => write!(f, "{error}"),
             Self::Cluster(error) => write!(f, "{error}"),
+            Self::Person(error) => write!(f, "{error}"),
             Self::Vision(error) => write!(f, "Die Erkennung ist nicht möglich: {error}"),
         }
     }
@@ -175,6 +209,12 @@ impl From<photopersons_application::EmbedError> for CliError {
 impl From<photopersons_application::ClusterError> for CliError {
     fn from(value: photopersons_application::ClusterError) -> Self {
         Self::Cluster(value)
+    }
+}
+
+impl From<photopersons_application::PersonError> for CliError {
+    fn from(value: photopersons_application::PersonError) -> Self {
+        Self::Person(value)
     }
 }
 
@@ -230,6 +270,10 @@ pub fn execute(cli: &Cli) -> Result<(), CliError> {
         Some(Command::Detect) => detect(&config),
         Some(Command::Embed) => embed(&config),
         Some(Command::Cluster) => cluster(&config),
+        Some(Command::AssignCluster { cluster, name }) => assign_cluster(&config, *cluster, name),
+        Some(Command::Persons) => persons(&config),
+        Some(Command::RenamePerson { person, name }) => rename_person(&config, *person, name),
+        Some(Command::MergePersons { target, source }) => merge_persons(&config, *target, *source),
     }
 }
 
@@ -380,8 +424,72 @@ fn cluster(config: &Config) -> Result<(), CliError> {
         settings,
     )
     .with_hdbscan_min_faces(config.clustering.hdbscan_min_faces)
+    .with_persons(&repository)
     .run()?;
     print_cluster_summary(&summary);
+    Ok(())
+}
+
+/// Benennt eine Gruppe und macht aus ihr eine Person.
+fn assign_cluster(config: &Config, cluster: u64, name: &str) -> Result<(), CliError> {
+    let repository = SqlitePhotoRepository::open(&config.database.path)?;
+    let service = PersonService::new(&repository);
+    let summary = service.assign_cluster(ClusterId::new(cluster), name)?;
+
+    println!("person:      {}", summary.person);
+    println!("name:        {}", summary.name);
+    println!(
+        "neu:         {}",
+        if summary.created { "ja" } else { "nein" }
+    );
+    println!("gesichter:   {}", summary.faces);
+    Ok(())
+}
+
+/// Zeigt die Personen mit ihren Zählern.
+fn persons(config: &Config) -> Result<(), CliError> {
+    let repository = SqlitePhotoRepository::open(&config.database.path)?;
+    let service = PersonService::new(&repository);
+    let persons = service.persons()?;
+
+    if persons.is_empty() {
+        println!("keine personen benannt");
+        return Ok(());
+    }
+
+    println!(
+        "{:>4}  {:<24}  {:>9}  {:>6}",
+        "id", "name", "gesichter", "fotos"
+    );
+    for person in persons {
+        println!(
+            "{:>4}  {:<24}  {:>9}  {:>6}",
+            person.id,
+            person.name.as_str(),
+            person.face_count(),
+            person.photos
+        );
+    }
+    Ok(())
+}
+
+/// Benennt eine Person um.
+fn rename_person(config: &Config, person: u64, name: &str) -> Result<(), CliError> {
+    let repository = SqlitePhotoRepository::open(&config.database.path)?;
+    let service = PersonService::new(&repository);
+    service.rename(PersonId::new(person), name)?;
+    println!("person {person} heißt jetzt {name}");
+    Ok(())
+}
+
+/// Führt zwei Personen zusammen.
+fn merge_persons(config: &Config, target: u64, source: u64) -> Result<(), CliError> {
+    let repository = SqlitePhotoRepository::open(&config.database.path)?;
+    let service = PersonService::new(&repository);
+    let moved = service.merge(PersonId::new(target), PersonId::new(source))?;
+    println!("übernommen:  {moved}");
+    println!("ziel:        {target}");
+    println!("entfernt:    {source}");
     Ok(())
 }
 
@@ -390,6 +498,12 @@ fn print_cluster_summary(summary: &ClusterSummary) {
     println!("gruppen:     {}", summary.groups);
     println!("größte:      {}", summary.largest);
     println!("rauschen:    {}", summary.noise);
+    if summary.orphaned > 0 {
+        println!(
+            "ohne gruppe: {} (person bleibt benannt, siehe log)",
+            summary.orphaned
+        );
+    }
 
     // Der Rückfall gehört sichtbar in die Ausgabe, nicht nur ins Log: Wer das
     // Ergebnis weiterverwendet, soll wissen, womit es entstanden ist.

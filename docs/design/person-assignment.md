@@ -95,7 +95,12 @@ Gesichter und Embeddings bleiben unberührt.
 | Typ / Funktion | Bedeutung |
 |---|---|
 | `PersonName::parse(&str) -> Result<Self, DomainError>` | lehnt leer und reine Leerraumfolge ab, ohne still zu trimmen |
-| `merge(target, source) -> MergePlan` | Vereinigung der Gesichter; Konflikte als Liste, nicht als stiller Vorrang |
+| `StoredPerson` | Kennung, Name, Gesichter und Anzahl Fotos einer Person |
+
+Das Zusammenführen ist bewusst keine Kernfunktion: Es ist eine Vereinigung zweier
+Mengen, die `person_faces.face_id UNIQUE` bereits erzwingt. Eine eigene
+`MergePlan`-Struktur ohne Aufrufer wäre ein Stub, und Stubs sind nach Verfassung
+(Strikte Regeln 3) unzulässig.
 
 **Port** (`domain::ports`):
 
@@ -104,14 +109,20 @@ trait PersonStore: Send + Sync {
     fn person_by_name(&self, name: &PersonName) -> Result<Option<PersonId>, StorageError>;
     fn create_person(&self, name: &PersonName) -> Result<PersonId, StorageError>;
     fn rename_person(&self, id: PersonId, name: &PersonName) -> Result<(), StorageError>;
-    fn assign_cluster(&self, cluster: ClusterId, person: PersonId) -> Result<(), StorageError>;
     fn cluster_faces(&self, cluster: ClusterId) -> Result<Vec<FaceId>, StorageError>;
-    fn add_faces(&self, person: PersonId, faces: &[FaceId]) -> Result<(), StorageError>;
-    fn merge_persons(&self, target: PersonId, source: PersonId) -> Result<(), StorageError>;
+    fn has_cluster(&self, cluster: ClusterId) -> Result<bool, StorageError>;
+    fn assign_cluster(&self, cluster: ClusterId, person: PersonId) -> Result<usize, StorageError>;
+    fn add_faces(&self, person: PersonId, faces: &[FaceId]) -> Result<usize, StorageError>;
+    fn merge_persons(&self, target: PersonId, source: PersonId) -> Result<usize, StorageError>;
     fn persons(&self) -> Result<Vec<StoredPerson>, StorageError>;
     fn persons_without_cluster(&self, model: &ModelName) -> Result<Vec<StoredPerson>, StorageError>;
 }
 ```
+
+`has_cluster` ist eine eigene Abfrage: Eine unbekannte Gruppenkennung ist ein
+fachlicher Befund, ein nicht erreichbarer Speicher ein technischer. Beides in
+eine Fehlermeldung zu legen würde den Unterschied verwischen — und AC-2 verlangt
+die Kennung im Text.
 
 `persons_without_cluster` ist die Abfrage hinter AC-7:
 
@@ -149,7 +160,7 @@ Person über `tracing::warn!` — mit Kennung und Name, gemäß AC-7.
 | AC-4 | `rename_person` prüft Eindeutigkeit vor dem Schreiben | `application`: `rename_to_taken_name_is_rejected_and_old_name_kept` |
 | AC-5 | `merge_persons` in einer Transaktion, `INSERT OR IGNORE` auf `person_faces` | `application`: `merge_moves_faces_once_and_removes_source` |
 | AC-6 | `persons` mit `COUNT(DISTINCT pf.face_id)`, `COUNT(DISTINCT f.photo_id)` | `adapter-sqlite`: `persons_lists_counts_descending` |
-| AC-7 | `persons_without_cluster` nach `replace_clusters` in `ClusterService` | `application`: `cluster_reports_persons_without_groups` |
+| AC-7 | `persons_without_cluster` nach `replace_clusters`; Zähler als `orphaned` in der Zusammenfassung, jede Person im Log | `application`: `cluster_reports_persons_without_groups` |
 | AC-8 | `assign_cluster` schreibt `clusters.person_id` der **aktuellen** Kennung; Name nie aus alter Kennung gelesen | `application`: `reclustered_id_does_not_rename_old_person` |
 
 AC-8 ist der Test, der den Fehler ausschließt, den dieses Feature sonst einschleppen

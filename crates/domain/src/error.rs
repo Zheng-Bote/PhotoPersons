@@ -33,6 +33,8 @@ pub enum DomainError {
     InvalidLandmarks,
     /// Ein Embedding ließ sich nicht auf Länge eins skalieren.
     EmptyEmbedding,
+    /// Ein Personenname war leer oder bestand nur aus Leerraum.
+    EmptyPersonName,
 }
 
 impl fmt::Display for DomainError {
@@ -67,6 +69,7 @@ impl fmt::Display for DomainError {
                 f,
                 "Das Embedding lässt sich nicht auf Länge eins skalieren."
             ),
+            Self::EmptyPersonName => write!(f, "Der Personenname ist leer."),
         }
     }
 }

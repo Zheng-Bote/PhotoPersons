@@ -10,8 +10,8 @@
 //! werden gezählt, nicht in die nächstbeste Gruppe gedrückt.
 
 use photopersons_domain::{
-    ClusterSettings, ClusterStore, Embedding, FaceId, Labels, Method, ModelName, StorageError,
-    cosine_distance, dbscan, effective_method, hdbscan,
+    ClusterSettings, ClusterStore, Embedding, FaceId, Labels, Method, ModelName, PersonStore,
+    StorageError, cosine_distance, dbscan, effective_method, hdbscan,
 };
 
 /// Ergebnis eines Gruppierungslaufs.
@@ -25,6 +25,12 @@ pub struct ClusterSummary {
     pub largest: u64,
     /// Gesichter ohne Gruppe.
     pub noise: u64,
+    /// Personen, deren Gesichter nach diesem Lauf in keiner Gruppe mehr liegen.
+    ///
+    /// Der Lauf verliert sie nicht — Name und Gesichter bleiben —, aber er
+    /// nennt sie. Wer nach dem Clustern weiterarbeitet, soll wissen, welche
+    /// Person ihre Gruppe eingebüßt hat.
+    pub orphaned: u64,
     /// Das Verfahren, das angefordert war.
     pub requested: Method,
     /// Das Verfahren, das tatsächlich gelaufen ist.
@@ -82,6 +88,7 @@ impl From<StorageError> for ClusterError {
 /// Gruppiert Gesichter eines Embedding-Modells.
 pub struct ClusterService<'a> {
     store: &'a dyn ClusterStore,
+    persons: Option<&'a dyn PersonStore>,
     model: &'a ModelName,
     method: Method,
     threshold: f32,
@@ -112,6 +119,7 @@ impl<'a> ClusterService<'a> {
     ) -> Self {
         Self {
             store,
+            persons: None,
             model,
             method,
             threshold,
@@ -128,6 +136,16 @@ impl<'a> ClusterService<'a> {
     #[must_use]
     pub const fn with_hdbscan_min_faces(mut self, min_faces: usize) -> Self {
         self.hdbscan_min_faces = min_faces;
+        self
+    }
+
+    /// Ergänzt die Meldung über Personen, die ihre Gruppen verloren haben.
+    ///
+    /// Ohne diesen Port meldet der Lauf nur Zahlen — das ist gültig, solange
+    /// es keine benannten Personen gibt.
+    #[must_use]
+    pub const fn with_persons(mut self, persons: &'a dyn PersonStore) -> Self {
+        self.persons = Some(persons);
         self
     }
 
@@ -189,9 +207,35 @@ impl<'a> ClusterService<'a> {
             groups: u64::try_from(groups.len()).unwrap_or(0),
             largest: u64::try_from(groups.iter().map(Vec::len).max().unwrap_or(0)).unwrap_or(0),
             noise: u64::try_from(labels.noise_count()).unwrap_or(0),
+            orphaned: self.report_orphans()?,
             requested: self.method,
             method,
         })
+    }
+
+    /// Meldet jede Person, deren Gesichter in keiner Gruppe mehr liegen.
+    ///
+    /// Das Neuclustern ersetzt die Gruppen; eine Person bleibt mit Namen und
+    /// Gesichtern bestehen, verliert aber ihre Gruppe. Statt das zu
+    /// verschweigen, steht jede betroffene Person mit Kennung und Name im
+    /// Protokoll — nur der Name, den der Nutzer selbst vergeben hat, und keine
+    /// Vektoren oder Bildinhalte (`constitution.md`, Security 3).
+    fn report_orphans(&self) -> Result<u64, ClusterError> {
+        let Some(persons) = self.persons else {
+            return Ok(0);
+        };
+
+        let orphans = persons.persons_without_cluster(self.model)?;
+        for person in &orphans {
+            tracing::warn!(
+                person = %person.id,
+                name = %person.name,
+                faces = person.face_count(),
+                "person hat keine gruppe mehr in diesem modell"
+            );
+        }
+
+        Ok(u64::try_from(orphans.len()).unwrap_or(u64::MAX))
     }
 
     /// Schreibt die Gruppen in den Bestand und gibt sie zurück.

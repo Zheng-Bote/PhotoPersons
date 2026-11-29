@@ -31,8 +31,10 @@ photopersons scan ~/Bilder        # erfasst den Bestand
 ```
 
 Ein Lauf ohne Unterbefehl setzt Logging und Konfiguration auf und meldet das
-wirksame Backend. `scan` erfasst Bilddateien; die übrigen Pipeline-Befehle
-(`cluster`, `recognize`, …) entstehen mit ihren Features.
+wirksame Backend. `scan` erfasst Bilddateien, `detect`, `embed` und `cluster`
+führen durch die Pipeline, `assign-cluster` und `persons` machen aus Gruppen
+benannte Personen. Die übrigen Befehle (`recognize`, `export`, …) entstehen mit
+ihren Features.
 
 ### Fotobestand erfassen
 
@@ -150,6 +152,37 @@ verfahren:   dbscan (angefordert hdbscan, zu wenige gesichter für eine stabile 
 Wer HDBSCAN auch bei wenigen Gesichtern will, setzt `hdbscan_min_faces = 0`.
 
 Ein Lauf clustert den ganzen Bestand neu und ersetzt die vorherigen Gruppen.
+
+### Personen benennen
+
+```bash
+photopersons assign-cluster 7 "Anna"   # Gruppe benennen
+photopersons persons                   # Personen mit Zählern
+photopersons rename-person 1 "Anna B." # umbenennen
+photopersons merge-persons 1 2         # 2 in 1 überführen
+```
+
+Eine Gruppe bekommt einen Namen und wird damit eine Person. Ein bereits
+vergebener Name hängt die Gruppe an die bestehende Person, statt eine zweite mit
+demselben Namen anzulegen.
+
+```text
+  id  name                gesichter   fotos
+   1  Anna                      184     102
+   2  Bernd                      61      54
+```
+
+**Ein Name überlebt das Neuclustern.** Gruppen sind Momentaufnahmen: `cluster`
+löscht sie und legt sie mit neuen Kennungen neu an. Eine Person und ihre
+Gesichter bleiben bestehen; der Lauf meldet jede Person, deren Gesichter in
+keiner Gruppe mehr liegen. Automatisch neu zugeordnet wird nichts — eine falsch
+zugeordnete Person fällt niemandem auf, eine unzugeordnete schon. Diese
+Zuordnung gehört zu `recognize`, mit Schwellwert und nachvollziehbarer
+Entscheidung.
+
+Namen werden exakt verglichen: „Anna“ und „anna“ sind zwei Personen. Wer
+Schreibweisen zusammenführen will, benutzt `merge-persons` — ausdrücklich,
+nicht als Nebenwirkung.
 
 **Ein Modell wird nicht mitgeliefert.** Es muss als ONNX-Datei vorliegen, und
 der Pfad steht in `models.detector`. Fehlt sie, endet der Befehl mit einer
