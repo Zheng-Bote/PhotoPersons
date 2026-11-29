@@ -1,6 +1,6 @@
 ---
 feature: release-build-fix
-status: implemented
+status: archived
 archive-after:
 touches:
   - Cargo.toml

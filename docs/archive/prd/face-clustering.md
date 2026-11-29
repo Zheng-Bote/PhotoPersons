@@ -1,6 +1,6 @@
 ---
 feature: face-clustering
-status: implemented
+status: archived
 archive-after:
 touches:
   - Cargo.toml

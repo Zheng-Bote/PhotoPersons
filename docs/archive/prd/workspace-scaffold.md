@@ -1,6 +1,6 @@
 ---
 feature: workspace-scaffold
-status: implemented
+status: archived
 archive-after:
 touches:
   - Cargo.toml

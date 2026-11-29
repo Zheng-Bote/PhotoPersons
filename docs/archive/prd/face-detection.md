@@ -1,6 +1,6 @@
 ---
 feature: face-detection
-status: implemented
+status: archived
 archive-after:
 touches:
   - Cargo.toml
