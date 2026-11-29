@@ -1,6 +1,6 @@
 ---
 feature: export
-status: draft
+status: archived
 archive-after:
 touches:
   - Cargo.toml
