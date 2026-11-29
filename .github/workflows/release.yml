@@ -92,6 +92,15 @@ jobs:
     needs: package
     runs-on: ubuntu-latest
     steps:
+      # `gh release` braucht ein Git-Repository, um das Ziel zu bestimmen —
+      # ohne Checkout bricht es mit "not a git repository" ab. `--generate-notes`
+      # braucht zusätzlich die Historie, um die Notes aus den Commits zu bauen.
+      # Beides fehlte im ersten Lauf, der deshalb nach zwei erfolgreichen
+      # Paketjobs im publish-Schritt scheiterte.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
       - uses: actions/download-artifact@v4
         with:
           path: dist
