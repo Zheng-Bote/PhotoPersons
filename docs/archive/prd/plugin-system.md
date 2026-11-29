@@ -1,6 +1,6 @@
 ---
 feature: plugin-system
-status: draft
+status: archived
 archive-after:
 touches:
   - Cargo.toml
