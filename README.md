@@ -94,7 +94,7 @@ Ein Lauf ohne Unterbefehl setzt Logging und Konfiguration auf und meldet das
 wirksame Backend. `scan` erfasst Bilddateien, `detect`, `embed` und `cluster`
 führen durch die Pipeline, `assign-cluster` und `persons` machen aus Gruppen
 benannte Personen, `recognize` ordnet neue Gesichter zu, `export` schreibt den
-Bestand als JSON. Die übrigen Befehle entstehen mit ihren Features.
+Bestand (JSON oder das Format eines Plugins).
 
 ### Fotobestand erfassen
 
@@ -288,8 +288,9 @@ dass eine einmal falsche Zuordnung weitere nachzieht.
 photopersons export personen.json
 ```
 
-Schreibt den Bestand als JSON an den genannten Pfad: je Person Kennung, Name,
-Anzahl Gesichter und die Fotos mit ihren Dateipfaden.
+Schreibt den Bestand an den genannten Pfad: je Person Kennung, Name, Anzahl
+Gesichter und die Fotos mit ihren Dateipfaden. Das Format ist JSON, solange kein
+Ausgabe-Plugin konfiguriert ist (siehe [Ausgabe-Plugins](#ausgabe-plugins)).
 
 ```json
 {
