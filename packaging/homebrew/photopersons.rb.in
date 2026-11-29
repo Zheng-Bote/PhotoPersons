@@ -1,0 +1,30 @@
+# Vorlage für eine Homebrew-Formel.
+#
+# Der Release-Workflow setzt die drei Platzhalter ein und legt das Ergebnis als
+# `photopersons.rb` an das Release — mit der Prüfsumme des Tarballs, den er
+# gerade gebaut hat. Von Hand ausfüllen müsste man sie sonst bei jedem Release,
+# und ein falscher Hash bricht die Installation.
+#
+# Es gibt noch keinen Tap. Bis einer existiert, ist `brew install photopersons`
+# kein Weg; die Datei wird in einen Tap kopiert und dort gepflegt.
+class Photopersons < Formula
+  desc "Lokale Gesichtserkennung für große Fotobestände"
+  homepage "https://github.com/Zheng-Bote/PhotoPersons"
+  url "https://github.com/Zheng-Bote/PhotoPersons/releases/download/v@VERSION@/@ARCHIVE@"
+  sha256 "@SHA256@"
+  license any_of: ["MIT", "Apache-2.0"]
+
+  # Nur Apple Silicon: Die Verfassung nennt macOS auf Apple Silicon als
+  # Zielplattform; die vorgebaute ONNX Runtime gibt es dort als aarch64-Binary.
+  depends_on :macos
+  depends_on arch: :arm64
+
+  def install
+    bin.install "photopersons"
+    doc.install "README.md", "NOTICE", "LICENSE"
+  end
+
+  test do
+    assert_match version.to_s, shell_output("#{bin}/photopersons --version")
+  end
+end

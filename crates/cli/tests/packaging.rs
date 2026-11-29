@@ -1,0 +1,398 @@
+//! Tests des Paketbaus.
+//!
+//! Geprüft wird das, was beim Nutzer ankommt: der Inhalt der Archive, die
+//! Rechte des Binaries und die Prüfsummen. Der Test ruft `tools/package.sh`
+//! als echten Prozess auf — dasselbe Werkzeug, das der Release-Workflow
+//! benutzt, damit hier nichts geprüft wird, was dort nicht läuft.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+fn workspace_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("Workspace-Wurzel")
+        .to_path_buf()
+}
+
+fn script() -> PathBuf {
+    workspace_root().join("tools").join("package.sh")
+}
+
+/// Ein ausführbares Ersatz-Binary; Inhalt ist für den Paketbau unerheblich.
+fn fake_binary(directory: &Path) -> PathBuf {
+    let path = directory.join("photopersons");
+    std::fs::write(&path, b"#!/bin/sh\necho 'photopersons 0.1.0'\n").expect("Ersatz-Binary");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("Rechte");
+    }
+    path
+}
+
+fn package(binary: &Path, target: &str, out: &Path) -> Output {
+    Command::new(script())
+        .arg("--binary")
+        .arg(binary)
+        .arg("--version")
+        .arg("0.1.0")
+        .arg("--target")
+        .arg(target)
+        .arg("--out")
+        .arg(out)
+        .output()
+        .expect("package.sh ausführbar")
+}
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+/// Pfade und Rechte im äußeren Tarball, eine Zeile je Eintrag.
+fn tar_listing(archive: &Path) -> String {
+    let output = Command::new("tar")
+        .arg("-tzvf")
+        .arg(archive)
+        .output()
+        .expect("tar");
+    assert!(output.status.success(), "tar scheiterte");
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+/// Liest ein .deb und gibt Mitglieder, control-Feld und Datenpfade aus.
+///
+/// Python, weil das Paketwerkzeug ohnehin Python benutzt und `dpkg-deb` auf
+/// macOS fehlt. Der Test soll auf beiden Zielplattformen dasselbe prüfen.
+fn deb_dump(deb: &Path) -> String {
+    let script = r#"
+import io, sys, tarfile
+data = open(sys.argv[1], "rb").read()
+assert data[:8] == b"!<arch>\n", "kein ar-Kopf"
+pos, members = 8, {}
+while pos < len(data):
+    header = data[pos:pos+60]
+    name = header[0:16].decode().strip()
+    size = int(header[48:58].decode().strip())
+    members[name] = data[pos+60:pos+60+size]
+    pos += 60 + size + (size % 2)
+print("MEMBERS", " ".join(members))
+with tarfile.open(fileobj=io.BytesIO(members["control.tar.gz"]), mode="r:gz") as t:
+    print("CONTROL")
+    print(t.extractfile("./control").read().decode())
+with tarfile.open(fileobj=io.BytesIO(members["data.tar.gz"]), mode="r:gz") as t:
+    print("DATA")
+    for m in t.getmembers():
+        print(f"{m.name}\t{oct(m.mode)}")
+"#;
+    let output = Command::new("python3")
+        .arg("-c")
+        .arg(script)
+        .arg(deb)
+        .output()
+        .expect("python3");
+    assert!(
+        output.status.success(),
+        "deb-dump scheiterte: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+// packaging AC-1: Das Tarball trägt Version und Ziel im Namen und enthält das
+// Binary sowie README, NOTICE und LICENSE.
+#[test]
+fn tarball_carries_version_target_and_documents() {
+    let directory = tempfile::tempdir().expect("Verzeichnis");
+    let binary = fake_binary(directory.path());
+    let out = directory.path().join("dist");
+
+    let output = package(&binary, "aarch64-apple-darwin", &out);
+    assert!(output.status.success(), "{}", stderr(&output));
+
+    let archive = out.join("photopersons-0.1.0-aarch64-apple-darwin.tar.gz");
+    assert!(archive.is_file(), "Tarball fehlt: {}", stdout(&output));
+
+    let listing = tar_listing(&archive);
+    for required in ["photopersons", "README.md", "NOTICE", "LICENSE"] {
+        assert!(listing.contains(required), "{required} fehlt:\n{listing}");
+    }
+}
+
+// packaging AC-2: Ein Verzeichnis als Wurzel, das Binary darin ausführbar, die
+// Dokumente daneben — kein Archiv, das ins aktuelle Verzeichnis streut.
+#[test]
+fn tarball_has_single_root_and_executable_binary() {
+    let directory = tempfile::tempdir().expect("Verzeichnis");
+    let binary = fake_binary(directory.path());
+    let out = directory.path().join("dist");
+    assert!(
+        package(&binary, "x86_64-unknown-linux-gnu", &out)
+            .status
+            .success()
+    );
+
+    let archive = out.join("photopersons-0.1.0-x86_64-unknown-linux-gnu.tar.gz");
+    let listing = tar_listing(&archive);
+
+    let roots: Vec<&str> = listing
+        .lines()
+        .filter_map(|line| line.split_whitespace().last())
+        .filter_map(|path| path.split('/').next())
+        .collect();
+    let mut distinct: Vec<&str> = roots.clone();
+    distinct.sort_unstable();
+    distinct.dedup();
+    assert_eq!(
+        distinct,
+        vec!["photopersons-0.1.0-x86_64-unknown-linux-gnu"],
+        "genau eine Wurzel:\n{listing}"
+    );
+
+    let binary_line = listing
+        .lines()
+        .find(|line| line.ends_with("photopersons"))
+        .expect("Binary im Tarball");
+    assert!(
+        binary_line.starts_with("-rwxr-xr-x"),
+        "Binary nicht ausführbar: {binary_line}"
+    );
+}
+
+// packaging AC-3: Das .deb beschreibt sich vollständig und legt das Binary nach
+// /usr/bin, die Lizenzdateien nach /usr/share/doc.
+#[test]
+fn deb_has_control_and_expected_paths() {
+    let directory = tempfile::tempdir().expect("Verzeichnis");
+    let binary = fake_binary(directory.path());
+    let out = directory.path().join("dist");
+    assert!(
+        package(&binary, "x86_64-unknown-linux-gnu", &out)
+            .status
+            .success()
+    );
+
+    let deb = out.join("photopersons_0.1.0_amd64.deb");
+    assert!(deb.is_file(), ".deb fehlt");
+    let dump = deb_dump(&deb);
+
+    assert!(
+        dump.contains("MEMBERS debian-binary control.tar.gz data.tar.gz"),
+        "Mitglieder in falscher Reihenfolge:\n{dump}"
+    );
+    for field in [
+        "Package: photopersons",
+        "Version: 0.1.0",
+        "Architecture: amd64",
+        "Maintainer: ",
+        "Description: ",
+    ] {
+        assert!(dump.contains(field), "{field} fehlt:\n{dump}");
+    }
+    assert!(dump.contains("./usr/bin/photopersons"), "{dump}");
+    assert!(dump.contains("0o755"), "Binary nicht ausführbar:\n{dump}");
+    assert!(
+        dump.contains("./usr/share/doc/photopersons/LICENSE"),
+        "Lizenzdatei fehlt:\n{dump}"
+    );
+}
+
+// packaging AC-4: SHA256SUMS nennt genau die Artefakte, die entstanden sind,
+// und die Prüfsummen stimmen.
+#[test]
+fn checksums_cover_exactly_the_artifacts() {
+    let directory = tempfile::tempdir().expect("Verzeichnis");
+    let binary = fake_binary(directory.path());
+    let out = directory.path().join("dist");
+    assert!(
+        package(&binary, "x86_64-unknown-linux-gnu", &out)
+            .status
+            .success()
+    );
+
+    let sums = std::fs::read_to_string(out.join("SHA256SUMS")).expect("SHA256SUMS");
+    let listed: Vec<&str> = sums
+        .lines()
+        .filter_map(|line| line.split_whitespace().nth(1))
+        .collect();
+    assert_eq!(
+        listed,
+        vec![
+            "photopersons-0.1.0-x86_64-unknown-linux-gnu.tar.gz",
+            "photopersons_0.1.0_amd64.deb"
+        ],
+        "{sums}"
+    );
+
+    // Gegenprobe mit dem Systemwerkzeug: Eine falsche Prüfsumme fällt hier auf.
+    let check = Command::new("sh")
+        .arg("-c")
+        .arg("shasum -a 256 -c SHA256SUMS 2>/dev/null || sha256sum -c SHA256SUMS")
+        .current_dir(&out)
+        .output()
+        .expect("Prüfsummenwerkzeug");
+    assert!(
+        check.status.success(),
+        "Prüfsummen stimmen nicht: {}{}",
+        String::from_utf8_lossy(&check.stdout),
+        String::from_utf8_lossy(&check.stderr)
+    );
+}
+
+// packaging AC-4: Ohne Linux-Ziel entsteht kein .deb — und es steht dann auch
+// nicht in den Prüfsummen.
+#[test]
+fn macos_target_has_no_deb_entry() {
+    let directory = tempfile::tempdir().expect("Verzeichnis");
+    let binary = fake_binary(directory.path());
+    let out = directory.path().join("dist");
+    assert!(
+        package(&binary, "aarch64-apple-darwin", &out)
+            .status
+            .success()
+    );
+
+    let sums = std::fs::read_to_string(out.join("SHA256SUMS")).expect("SHA256SUMS");
+    assert_eq!(sums.lines().count(), 1, "{sums}");
+    assert!(!sums.contains(".deb"), "{sums}");
+}
+
+// packaging AC-5: Zwei Läufe über dasselbe Binary ergeben bytegleiche Dateien.
+#[test]
+fn two_runs_are_byte_identical() {
+    let directory = tempfile::tempdir().expect("Verzeichnis");
+    let binary = fake_binary(directory.path());
+    let first = directory.path().join("eins");
+    let second = directory.path().join("zwei");
+    assert!(
+        package(&binary, "x86_64-unknown-linux-gnu", &first)
+            .status
+            .success()
+    );
+    assert!(
+        package(&binary, "x86_64-unknown-linux-gnu", &second)
+            .status
+            .success()
+    );
+
+    for name in [
+        "photopersons-0.1.0-x86_64-unknown-linux-gnu.tar.gz",
+        "photopersons_0.1.0_amd64.deb",
+        "SHA256SUMS",
+    ] {
+        let left = std::fs::read(first.join(name)).expect("erster Lauf");
+        let right = std::fs::read(second.join(name)).expect("zweiter Lauf");
+        assert_eq!(left, right, "{name} unterscheidet sich");
+    }
+}
+
+// packaging AC-6: Ein fehlendes Binary, eine leere Version und ein unbekanntes
+// Ziel werden abgelehnt — und hinterlassen kein halbes Paket.
+#[test]
+fn missing_or_invalid_input_is_rejected() {
+    let directory = tempfile::tempdir().expect("Verzeichnis");
+    let binary = fake_binary(directory.path());
+    let out = directory.path().join("dist");
+
+    let missing_binary = Command::new(script())
+        .args([
+            "--binary",
+            directory.path().join("gibtsnicht").to_str().expect("Pfad"),
+            "--version",
+            "0.1.0",
+            "--target",
+            "x86_64-unknown-linux-gnu",
+            "--out",
+            out.to_str().expect("Pfad"),
+        ])
+        .output()
+        .expect("package.sh");
+    assert!(!missing_binary.status.success());
+    assert!(stderr(&missing_binary).contains("Binary nicht gefunden"));
+
+    let empty_version = Command::new(script())
+        .arg("--binary")
+        .arg(&binary)
+        .arg("--version")
+        .arg("")
+        .arg("--target")
+        .arg("x86_64-unknown-linux-gnu")
+        .arg("--out")
+        .arg(&out)
+        .output()
+        .expect("package.sh");
+    assert!(!empty_version.status.success());
+
+    let unknown_target = package(&binary, "sparc-sun-solaris", &out);
+    assert!(!unknown_target.status.success());
+    assert!(stderr(&unknown_target).contains("unbekanntes Ziel"));
+
+    // Kein halbes Paket: Nach lauter Fehlschlägen liegt nichts im Ziel.
+    let leftover: Vec<_> = std::fs::read_dir(&out)
+        .map(|entries| entries.filter_map(Result::ok).collect())
+        .unwrap_or_default();
+    assert!(leftover.is_empty(), "Reste: {leftover:?}");
+}
+
+// packaging AC-8: Die README nennt Installation für beide Plattformen und sagt,
+// dass Modelle nicht im Paket sind.
+#[test]
+fn readme_documents_install_and_missing_models() {
+    let readme = std::fs::read_to_string(workspace_root().join("README.md")).expect("README");
+
+    assert!(readme.contains("## Installieren"), "kein Installationsteil");
+    assert!(readme.contains(".deb"), "kein Linux-Weg");
+    assert!(readme.contains("tar.gz"), "kein Tarball-Weg");
+    assert!(
+        readme.contains("nicht im Paket"),
+        "Modelle werden nicht benannt"
+    );
+    // Die alte Einleitung behauptete, es gebe nur ein Grundgerüst. Sie wird
+    // mit ausgeliefert und muss stimmen.
+    assert!(
+        !readme.contains("Der aktuelle Stand ist das Grundgerüst"),
+        "veraltete Einleitung steht noch in der README"
+    );
+}
+
+// packaging AC-7: Der Release-Workflow läuft bei einem Tag, baut je Ziel,
+// paketiert und hängt die Artefakte an das Release.
+//
+// Geprüft wird die Datei als Text: Ein YAML-Parser wäre eine Abhängigkeit für
+// eine Handvoll Zeilen. Was hier fehlt, fällt beim ersten Tag auf — und dann
+// ist es teuer genug, dass es vorher dastehen soll.
+#[test]
+fn release_workflow_runs_on_tag_and_publishes() {
+    let path = workspace_root().join(".github/workflows/release.yml");
+    let workflow = std::fs::read_to_string(&path).expect("release.yml lesbar");
+
+    assert!(workflow.contains(r#"tags: ["v*"]"#), "kein Tag-Auslöser");
+    assert!(
+        workflow.contains("cargo build --release"),
+        "kein Release-Bau"
+    );
+    assert!(
+        workflow.contains("tools/package.sh"),
+        "paketiert nicht mit dem geprüften Werkzeug"
+    );
+    for target in ["x86_64-unknown-linux-gnu", "aarch64-apple-darwin"] {
+        assert!(workflow.contains(target), "Ziel fehlt: {target}");
+    }
+    assert!(
+        workflow.contains("dpkg-deb --info"),
+        "das .deb wird nirgends nachgeprüft"
+    );
+    assert!(
+        workflow.contains("gh release upload"),
+        "Artefakte werden nicht angehängt"
+    );
+    assert!(
+        workflow.contains("permissions:") && workflow.contains("contents: write"),
+        "ohne Schreibrecht am Release bricht das Hochladen ab"
+    );
+}
