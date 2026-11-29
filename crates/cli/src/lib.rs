@@ -19,11 +19,12 @@ use photopersons_adapter_vision::{
 };
 use photopersons_application::{
     Application, ClusterService, ClusterSummary, DetectService, DetectSummary, EmbedService,
-    EmbedSummary, PersonService, ScanService, ScanSummary,
+    EmbedSummary, PersonService, RecognizeService, RecognizeSummary, ScanService, ScanSummary,
 };
 use photopersons_domain::{
     ClusterId, FaceDetector, FaceEmbedder, PersonId, ScanError, StorageError, VisionError,
 };
+use photopersons_infrastructure::config::ReferenceScope;
 use photopersons_infrastructure::{
     Channel, Confidence, Config, ConfigError, LogError, LogFormat, Method,
 };
@@ -74,6 +75,8 @@ pub enum Command {
     Embed,
     /// Gruppiert die Gesichter nach Ähnlichkeit.
     Cluster,
+    /// Ordnet offene Gesichter bekannten Personen zu.
+    Recognize,
     /// Benennt eine Gruppe und macht aus ihr eine Person.
     AssignCluster {
         /// Kennung der Gruppe.
@@ -153,6 +156,8 @@ pub enum CliError {
     Cluster(photopersons_application::ClusterError),
     /// Das Arbeiten mit Personen ist gescheitert.
     Person(photopersons_application::PersonError),
+    /// Das Zuordnen ist gescheitert.
+    Recognize(photopersons_application::RecognizeError),
     /// Das Modell ließ sich nicht laden.
     Vision(VisionError),
 }
@@ -169,6 +174,7 @@ impl std::fmt::Display for CliError {
             Self::Embed(error) => write!(f, "{error}"),
             Self::Cluster(error) => write!(f, "{error}"),
             Self::Person(error) => write!(f, "{error}"),
+            Self::Recognize(error) => write!(f, "{error}"),
             Self::Vision(error) => write!(f, "Die Erkennung ist nicht möglich: {error}"),
         }
     }
@@ -215,6 +221,12 @@ impl From<photopersons_application::ClusterError> for CliError {
 impl From<photopersons_application::PersonError> for CliError {
     fn from(value: photopersons_application::PersonError) -> Self {
         Self::Person(value)
+    }
+}
+
+impl From<photopersons_application::RecognizeError> for CliError {
+    fn from(value: photopersons_application::RecognizeError) -> Self {
+        Self::Recognize(value)
     }
 }
 
@@ -270,6 +282,7 @@ pub fn execute(cli: &Cli) -> Result<(), CliError> {
         Some(Command::Detect) => detect(&config),
         Some(Command::Embed) => embed(&config),
         Some(Command::Cluster) => cluster(&config),
+        Some(Command::Recognize) => recognize(&config),
         Some(Command::AssignCluster { cluster, name }) => assign_cluster(&config, *cluster, name),
         Some(Command::Persons) => persons(&config),
         Some(Command::RenamePerson { person, name }) => rename_person(&config, *person, name),
@@ -428,6 +441,45 @@ fn cluster(config: &Config) -> Result<(), CliError> {
     .run()?;
     print_cluster_summary(&summary);
     Ok(())
+}
+
+fn recognize(config: &Config) -> Result<(), CliError> {
+    let model = photopersons_domain::ModelName::new(&config.models.embedding)
+        .map_err(|error| CliError::Path(error.to_string()))?;
+    let settings = photopersons_domain::RecognitionSettings {
+        threshold: config.recognition.threshold,
+        ambiguity_margin: config.recognition.ambiguity_margin,
+    };
+
+    let repository = SqlitePhotoRepository::open(&config.database.path)?;
+    // Zwei Nachkommastellen: Der rohe f32 eines Werts wie 0,68 erscheint sonst
+    // als 0.6800000071525574 und sieht nach einem Fehler aus.
+    tracing::info!(
+        model = model.as_str(),
+        threshold = %format_args!("{:.2}", settings.threshold),
+        ambiguity_margin = %format_args!("{:.2}", settings.ambiguity_margin),
+        references = %config.recognition.references,
+        "erkennung startet"
+    );
+
+    let scope = match config.recognition.references {
+        ReferenceScope::Assigned => photopersons_domain::ReferenceScope::Assigned,
+        ReferenceScope::All => photopersons_domain::ReferenceScope::All,
+    };
+
+    let summary = RecognizeService::new(&repository, &model, settings)
+        .with_scope(scope)
+        .run()?;
+    print_recognize_summary(&summary);
+    Ok(())
+}
+
+fn print_recognize_summary(summary: &RecognizeSummary) {
+    println!("betrachtet:   {}", summary.examined);
+    println!("zugeordnet:   {}", summary.assigned);
+    println!("mehrdeutig:   {}", summary.ambiguous);
+    println!("unbekannt:    {}", summary.unknown);
+    println!("übersprungen: {}", summary.skipped);
 }
 
 /// Benennt eine Gruppe und macht aus ihr eine Person.

@@ -175,3 +175,19 @@ fn assign_cluster_rejects_blank_name() {
     let persons = run(&["--config", &config, "persons"]);
     assert!(stdout(&persons).contains("keine personen benannt"));
 }
+
+// face-recognition AC-8: Ohne Gesichter meldet `recognize` lauter Nullen, statt
+// zu schweigen oder zu scheitern.
+#[test]
+fn recognize_on_empty_bestand_reports_zeros() {
+    let (_directory, config) = empty_bestand();
+    let output = run(&["--config", &config, "recognize"]);
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = stdout(&output);
+    assert!(text.contains("betrachtet:   0"), "{text}");
+    assert!(text.contains("zugeordnet:   0"), "{text}");
+    assert!(text.contains("mehrdeutig:   0"), "{text}");
+    assert!(text.contains("unbekannt:    0"), "{text}");
+    assert!(text.contains("übersprungen: 0"), "{text}");
+}

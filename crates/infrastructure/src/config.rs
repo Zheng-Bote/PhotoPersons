@@ -29,6 +29,8 @@ pub struct Config {
     pub detector: Detector,
     /// Einstellungen des Embedding-Modells.
     pub embedding: Embedding,
+    /// Schwellen der Zuordnung zu bekannten Personen.
+    pub recognition: Recognition,
 }
 
 impl Config {
@@ -114,6 +116,8 @@ impl Config {
             ));
         }
 
+        self.validate_recognition(origin)?;
+
         // Detektor: Ein Schwellwert außerhalb 0..1 findet entweder alles oder
         // nichts, eine Streuung von null erzeugt NaN-Tensoren — beides fällt
         // sonst erst im Betrieb auf.
@@ -165,6 +169,36 @@ impl Config {
             return Err(invalid(
                 "embedding.dimensions",
                 "Die Dimension muss größer als null sein.",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Prüft die Schwellen der Erkennung.
+    ///
+    /// Ein Abstand außerhalb 0..2 ist kein Abstand; ein nicht-endlicher Wert
+    /// vergiftet jeden Vergleich, ohne dass es auffällt.
+    fn validate_recognition(&self, origin: &Path) -> Result<(), ConfigError> {
+        let invalid = |field: &'static str, reason: &str| ConfigError::Invalid {
+            path: origin.to_path_buf(),
+            field,
+            reason: reason.to_owned(),
+        };
+
+        if !self.recognition.threshold.is_finite()
+            || !(0.0..=2.0).contains(&self.recognition.threshold)
+        {
+            return Err(invalid(
+                "recognition.threshold",
+                "Der Abstand muss zwischen 0 und 2 liegen.",
+            ));
+        }
+        if !self.recognition.ambiguity_margin.is_finite()
+            || !(0.0..=2.0).contains(&self.recognition.ambiguity_margin)
+        {
+            return Err(invalid(
+                "recognition.ambiguity_margin",
+                "Der Spielraum muss zwischen 0 und 2 liegen.",
             ));
         }
         Ok(())
@@ -424,6 +458,61 @@ impl Default for Clustering {
             min_points: 3,
             min_cluster_size: 3,
             hdbscan_min_faces: 200,
+        }
+    }
+}
+
+/// Schwellen der Erkennung bekannter Personen.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Recognition {
+    /// Kosinusabstand, bis zu dem ein Gesicht einer Person zugeordnet wird.
+    ///
+    /// Vorgabe 0,68. Der Wert stammt aus der Messung vom 2026-11-28: 190 Paare,
+    /// zweigipflige Verteilung mit einer Lücke zwischen 0,60 und 0,75. Er liegt
+    /// in der Mitte der Lücke. **Begründet, nicht gemessen** — für eine
+    /// Trefferquote bräuchte es einen beschrifteten Bestand, den es nicht gibt.
+    pub threshold: f32,
+    /// Mindestabstand zwischen erster und zweiter Person, damit entschieden wird.
+    ///
+    /// Liegen zwei Personen enger beieinander, ist die Entscheidung ein
+    /// Münzwurf; dann wird nicht zugeordnet. `0` schaltet die Prüfung ab.
+    pub ambiguity_margin: f32,
+    /// Welche Gesichter als Referenz dienen.
+    pub references: ReferenceScope,
+}
+
+impl Default for Recognition {
+    fn default() -> Self {
+        Self {
+            threshold: 0.68,
+            ambiguity_margin: 0.02,
+            references: ReferenceScope::Assigned,
+        }
+    }
+}
+
+/// Welche Gesichter als Referenz dienen dürfen.
+///
+/// `assigned` ist die sichere Vorgabe: Nur was ausdrücklich einer Person
+/// zugeordnet wurde, zählt. Mit `all` wird auch eine erkannte Zuordnung zur
+/// Referenz — das erhöht die Reichweite und zieht eine falsche Zuordnung
+/// dauerhaft mit, weil sie weitere Gesichter anzieht.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReferenceScope {
+    /// Nur von Hand zugeordnete Gesichter.
+    #[default]
+    Assigned,
+    /// Auch erkannte Gesichter.
+    All,
+}
+
+impl std::fmt::Display for ReferenceScope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Assigned => f.write_str("assigned"),
+            Self::All => f.write_str("all"),
         }
     }
 }
@@ -705,6 +794,85 @@ channel_order = "ycbcr"
     fn clustering_fallback_default_is_documented() {
         // clustering-fallback AC-5: Die Vorgabe ist Teil des Vertrags.
         assert_eq!(Config::default().clustering.hdbscan_min_faces, 200);
+    }
+
+    // face-recognition AC-1: Die Schwelle steht auf 0,68 und ist dokumentiert
+    // begründet, nicht geraten — der Wert ist Teil des Vertrags.
+    #[test]
+    fn recognition_threshold_defaults_to_068() {
+        let config = Config::default();
+        assert!((config.recognition.threshold - 0.68).abs() < f32::EPSILON);
+        assert!((config.recognition.ambiguity_margin - 0.02).abs() < f32::EPSILON);
+    }
+
+    // face-recognition AC-9: Die Vorgabe nimmt nur benannte Gesichter als
+    // Referenz, damit eine Zuordnung keine weiteren nachzieht.
+    #[test]
+    fn reference_scope_defaults_to_assigned() {
+        assert_eq!(
+            Config::default().recognition.references,
+            ReferenceScope::Assigned
+        );
+    }
+
+    // face-recognition AC-9: Die weitere Variante ist wählbar.
+    #[test]
+    fn reference_scope_is_read_from_the_file() {
+        let path = temp_file("recognition-scope", "[recognition]\nreferences = \"all\"\n");
+        let config = Config::load(&path).expect("gültige Konfiguration");
+        let _ = fs::remove_file(&path);
+        assert_eq!(config.recognition.references, ReferenceScope::All);
+    }
+
+    // face-recognition AC-1: Die Schwelle kommt aus der Datei.
+    #[test]
+    fn recognition_threshold_is_read_from_the_file() {
+        let path = temp_file(
+            "recognition-threshold",
+            "[recognition]\nthreshold = 0.55\nambiguity_margin = 0.05\n",
+        );
+        let config = Config::load(&path).expect("gültige Konfiguration");
+        let _ = fs::remove_file(&path);
+        assert!((config.recognition.threshold - 0.55).abs() < f32::EPSILON);
+        assert!((config.recognition.ambiguity_margin - 0.05).abs() < f32::EPSILON);
+    }
+
+    // face-recognition AC-1: Ein Abstand außerhalb 0..2 wird mit Feldnamen
+    // abgelehnt.
+    #[test]
+    fn recognition_threshold_out_of_range_names_the_field() {
+        let path = temp_file("recognition-range", "[recognition]\nthreshold = 3.5\n");
+        let error = Config::load(&path).expect_err("unbrauchbarer Wert");
+        let _ = fs::remove_file(&path);
+        let message = error.to_string();
+        assert!(message.contains("recognition.threshold"), "{message}");
+    }
+
+    // face-recognition AC-1: Ein nicht-endlicher Wert würde jeden Vergleich
+    // vergiften und wird deshalb abgelehnt.
+    #[test]
+    fn recognition_threshold_must_be_finite() {
+        let path = temp_file("recognition-nan", "[recognition]\nthreshold = nan\n");
+        let error = Config::load(&path).expect_err("unbrauchbarer Wert");
+        let _ = fs::remove_file(&path);
+        let message = error.to_string();
+        assert!(message.contains("recognition.threshold"), "{message}");
+    }
+
+    // face-recognition AC-1: Auch der Spielraum wird geprüft.
+    #[test]
+    fn recognition_margin_out_of_range_names_the_field() {
+        let path = temp_file(
+            "recognition-margin",
+            "[recognition]\nambiguity_margin = -1.0\n",
+        );
+        let error = Config::load(&path).expect_err("unbrauchbarer Wert");
+        let _ = fs::remove_file(&path);
+        let message = error.to_string();
+        assert!(
+            message.contains("recognition.ambiguity_margin"),
+            "{message}"
+        );
     }
 
     #[test]

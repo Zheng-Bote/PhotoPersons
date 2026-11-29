@@ -15,6 +15,7 @@ pub mod ids;
 pub mod person;
 pub mod photo;
 pub mod ports;
+pub mod recognition;
 pub mod scan;
 
 pub use cluster::{
@@ -30,6 +31,7 @@ pub use photo::{PhotoPath, Sha256Digest};
 pub use ports::{
     ClusterStore, DetectedFace, EmbeddingScope, EmbeddingStore, FaceDetector, FaceEmbedder,
     FaceStore, HashOutcome, ImageFormat, ImageLoader, ImageRef, PersonStore, PhotoRepository,
-    PhotoSource, StoredCluster,
+    PhotoSource, RecognitionStore, StoredCluster, UnassignedFaces,
 };
+pub use recognition::{Outcome, RecognitionSettings, Reference, ReferenceScope, recognize};
 pub use scan::{ScanError, SourceFile, StoredFile};
