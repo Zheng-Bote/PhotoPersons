@@ -33,8 +33,8 @@ photopersons scan ~/Bilder        # erfasst den Bestand
 Ein Lauf ohne Unterbefehl setzt Logging und Konfiguration auf und meldet das
 wirksame Backend. `scan` erfasst Bilddateien, `detect`, `embed` und `cluster`
 führen durch die Pipeline, `assign-cluster` und `persons` machen aus Gruppen
-benannte Personen. Die übrigen Befehle (`recognize`, `export`, …) entstehen mit
-ihren Features.
+benannte Personen, `recognize` ordnet neue Gesichter zu. Die übrigen Befehle
+(`export`, …) entstehen mit ihren Features.
 
 ### Fotobestand erfassen
 
@@ -175,14 +175,52 @@ demselben Namen anzulegen.
 **Ein Name überlebt das Neuclustern.** Gruppen sind Momentaufnahmen: `cluster`
 löscht sie und legt sie mit neuen Kennungen neu an. Eine Person und ihre
 Gesichter bleiben bestehen; der Lauf meldet jede Person, deren Gesichter in
-keiner Gruppe mehr liegen. Automatisch neu zugeordnet wird nichts — eine falsch
-zugeordnete Person fällt niemandem auf, eine unzugeordnete schon. Diese
-Zuordnung gehört zu `recognize`, mit Schwellwert und nachvollziehbarer
-Entscheidung.
+keiner Gruppe mehr liegen. Automatisch neu zugeordnet wird dabei nichts — das
+tut `recognize`, mit Schwellwert und nachvollziehbarer Entscheidung (siehe
+unten).
 
 Namen werden exakt verglichen: „Anna“ und „anna“ sind zwei Personen. Wer
 Schreibweisen zusammenführen will, benutzt `merge-persons` — ausdrücklich,
 nicht als Nebenwirkung.
+
+### Neue Gesichter zuordnen
+
+```bash
+photopersons recognize
+```
+
+Ordnet Gesichter, die noch zu keiner Person gehören, einer bekannten Person zu —
+wenn der Abstand innerhalb der Schwelle liegt. Jede Zuordnung merkt sich ihren
+Grund: den Abstand und das Referenzgesicht.
+
+```text
+betrachtet:   1204
+zugeordnet:    871
+mehrdeutig:     23
+unbekannt:     310
+übersprungen:    0
+```
+
+**Die Schwelle ist begründet, nicht gemessen.** Vorgabe ist `0,68`, die Mitte
+der gemessenen Lücke zwischen 0,60 und 0,75 (190 Paare aus 20 Gesichtern, siehe
+`docs/notes/measurement-2026-11-28.md`). Ob der Wert bei tausenden Personen und
+anderem Licht trägt, ist **nicht gemessen** — dafür bräuchte es einen Bestand mit
+bekannten Identitäten, den es nicht gibt.
+
+**Im Zweifel wird nicht zugeordnet.** Liegen zwei Personen enger als
+`ambiguity_margin` (Vorgabe 0,02) beieinander, ist das kein Ergebnis, sondern ein
+Münzwurf; das Gesicht wird als mehrdeutig gezählt. Der Grund steht so im PRD: Eine
+falsch zugeordnete Person fällt niemandem auf, eine unzugeordnete schon.
+
+Ein Lauf fasst nur offene Gesichter an. Bereits zugeordnete bleiben unberührt. Unbekannte
+Gesichter werden nicht zu einer neuen Person — das ist `cluster` plus `assign-cluster`.
+
+**Erkannte Gesichter werden nicht selbst zur Referenz** (`references = "assigned"`).
+Sonst schriebe ein Lauf das Ergebnis des vorigen fort: Im Test wurde ein im ersten Lauf
+unbekanntes Gesicht im zweiten zugeordnet, allein weil die Zuordnung aus Lauf eins zur
+Referenz geworden war. Zwei Läufe über denselben Bestand ergäben damit verschiedene
+Ergebnisse. Wer mehr Reichweite will, setzt `references = "all"` — und nimmt in Kauf,
+dass eine einmal falsche Zuordnung weitere nachzieht.
 
 **Ein Modell wird nicht mitgeliefert.** Es muss als ONNX-Datei vorliegen, und
 der Pfad steht in `models.detector`. Fehlt sie, endet der Befehl mit einer
@@ -225,6 +263,11 @@ threshold = 0.45          # Kosinusabstand; nur bei dbscan als Radius
 min_points = 3
 min_cluster_size = 3
 hdbscan_min_faces = 200   # darunter läuft dbscan; 0 = kein Rückfall
+
+[recognition]
+threshold = 0.68          # Kosinusabstand, bis zu dem zugeordnet wird
+ambiguity_margin = 0.02   # Mindestabstand zur zweiten Person; 0 = immer entscheiden
+references = "assigned"   # assigned = nur benannte Gesichter; all = auch erkannte
 
 [embedding]
 size = 112

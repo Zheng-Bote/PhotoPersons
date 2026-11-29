@@ -13,6 +13,7 @@ use crate::geometry::{FaceBox, Landmarks};
 use crate::ids::{ClusterId, FaceId, PersonId, PhotoId};
 use crate::person::{PersonName, StoredPerson};
 use crate::photo::Sha256Digest;
+use crate::recognition::{Reference, ReferenceScope};
 use crate::scan::{ScanError, SourceFile, StoredFile};
 
 /// Zugriff auf den Fotobestand.
@@ -567,6 +568,64 @@ pub trait PersonStore: Send + Sync {
     /// Liefert [`StorageError::Unavailable`], wenn der Speicher nicht erreichbar ist.
     fn persons_without_cluster(&self, model: &ModelName)
     -> Result<Vec<StoredPerson>, StorageError>;
+}
+
+/// Gesichter, die noch keiner Person zugeordnet sind.
+///
+/// Die beiden Zahlen sind getrennt, weil sie verschiedene Dinge bedeuten: Ein
+/// Gesicht ohne Vektor ist nicht „unbekannt", es ist nicht bewertbar. Beides in
+/// einen Zähler zu legen würde eine fehlende Vorstufe (`embed`) als
+/// Erkennungsergebnis ausgeben.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct UnassignedFaces {
+    /// Gesichter mit Vektor, die bewertet werden können.
+    pub with_embedding: Vec<(FaceId, Embedding)>,
+    /// Gesichter ohne Vektor für das Modell.
+    pub without_embedding: u64,
+}
+
+/// Zugriff auf die Daten, die eine Erkennung braucht.
+///
+/// Der Vertrag liest nur, was noch offen ist: bereits zugeordnete Gesichter
+/// tauchen weder als Prüfling noch als offene Referenz auf. Damit ist ein
+/// zweiter Lauf harmlos, ohne dass die Anwendung das prüfen müsste.
+pub trait RecognitionStore: Send + Sync {
+    /// Gesichter ohne Person, getrennt nach bewertbar und nicht bewertbar.
+    ///
+    /// # Errors
+    ///
+    /// Liefert [`StorageError::Unavailable`], wenn der Speicher nicht erreichbar ist.
+    fn unassigned_faces(&self, model: &ModelName) -> Result<UnassignedFaces, StorageError>;
+
+    /// Gesichter der benannten Personen als Referenzen.
+    ///
+    /// `scope` entscheidet, ob auch erkannte Gesichter zählen. Ohne diese
+    /// Unterscheidung zöge eine Zuordnung weitere nach sich.
+    ///
+    /// # Errors
+    ///
+    /// Liefert [`StorageError::Unavailable`], wenn der Speicher nicht erreichbar ist.
+    fn person_references(
+        &self,
+        model: &ModelName,
+        scope: ReferenceScope,
+    ) -> Result<Vec<Reference>, StorageError>;
+
+    /// Schreibt eine erkannte Zuordnung mit ihrer Begründung.
+    ///
+    /// Liefert `false`, wenn das Gesicht bereits einer Person gehört — dann
+    /// bleibt die bestehende Zugehörigkeit unangetastet.
+    ///
+    /// # Errors
+    ///
+    /// Liefert [`StorageError::Unavailable`], wenn der Speicher nicht erreichbar ist.
+    fn record_recognition(
+        &self,
+        face: FaceId,
+        person: PersonId,
+        reference: FaceId,
+        distance: f32,
+    ) -> Result<bool, StorageError>;
 }
 
 #[cfg(test)]

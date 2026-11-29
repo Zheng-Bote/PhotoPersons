@@ -9,6 +9,7 @@ pub mod cluster;
 pub mod detect;
 pub mod embed;
 pub mod person;
+pub mod recognize;
 pub mod scan;
 
 use std::sync::Arc;
@@ -18,6 +19,7 @@ pub use detect::{DetectError, DetectService, DetectSummary};
 pub use embed::{EmbedError, EmbedService, EmbedSummary};
 pub use person::{AssignSummary, PersonError, PersonService};
 use photopersons_domain::{FaceDetector, FaceEmbedder, PhotoRepository, StorageError};
+pub use recognize::{RecognizeError, RecognizeService, RecognizeSummary};
 pub use scan::{ScanService, ScanSummary};
 
 /// Der zusammengesetzte Anwendungskontext.
