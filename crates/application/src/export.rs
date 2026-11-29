@@ -99,7 +99,9 @@ impl<'a> ExportService<'a> {
         Ok(document)
     }
 
-    /// Baut das Dokument und gibt es als JSON-Text zurück.
+    /// Baut das Dokument und gibt es als Text zurück.
+    ///
+    /// Ohne Formatter ist das JSON; mit einem Formatter ist es dessen Ausgabe.
     ///
     /// Zwei Leerzeichen Einrückung für Lesbarkeit, abschließender Zeilenumbruch
     /// für `diff` und Zeilenwerkzeuge. Kein Zeitstempel: Derselbe Bestand ergibt
