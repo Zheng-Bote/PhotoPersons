@@ -10,6 +10,7 @@ touches:
   - docs/notes/**
   - docs/prd/release-zero-one-one.md
   - docs/design/release-zero-one-one.md
+  - crates/cli/tests/release.rs
 ---
 
 # PRD — Version 0.1.1 ausliefern (`release-zero-one-one`)
