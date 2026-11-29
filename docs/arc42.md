@@ -170,17 +170,17 @@ Adapter — der einzige Ort, an dem die Außenwelt bekannt ist (Architektur 8).
 
 | Crate | Verantwortung | Zeilen (mit Tests) |
 |---|---|---|
-| `domain` | Kennungen, Wertobjekte, Ports, reine Verfahren | 3.444 |
-| `application` | scan, detect, embed, cluster, person, recognize, export | 3.312 |
+| `domain` | Kennungen, Wertobjekte, Ports, reine Verfahren | 3.482 |
+| `application` | scan, detect, embed, cluster, person, recognize, export | 3.338 |
 | `adapter-vision` | ONNX Runtime, RetinaFace, ArcFace, Ausrichtung, Dekodierung | 2.904 |
+| `cli` | Argumentabbildung und Ausgabe | 2.747 |
 | `adapter-sqlite` | Schema, Migration, alle Speicher-Ports | 2.223 |
-| `cli` | Argumentabbildung und Ausgabe | 2.035 |
-| `infrastructure` | TOML-Konfiguration, Validierung, `tracing` | 1.244 |
+| `infrastructure` | TOML-Konfiguration, Validierung, `tracing` | 1.306 |
+| `adapter-plugin` | Plugin-Host: lädt Ausgabe-Komponenten unter Wasmtime | 609 |
 | `adapter-persistence` | In-Memory-Implementierung für Tests und Meldung | 375 |
-| `adapter-plugin` | Plugin-Host: lädt Ausgabe-Komponenten unter Wasmtime | 534 |
 | `adapter-scan` | Dateisystem als Bildquelle | 266 |
 
-Zusammen 16.989 Zeilen in 57 Dateien, Stand nach `plugin-system`.
+Zusammen 17.250 Zeilen in 60 Dateien (`git ls-files 'crates/*.rs' | xargs cat | wc -l`).
 
 **Module im Kern**
 
