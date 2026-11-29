@@ -1,6 +1,6 @@
 ---
 feature: face-recognition
-status: draft
+status: archived
 archive-after:
 touches:
   - Cargo.toml
