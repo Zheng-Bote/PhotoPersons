@@ -142,6 +142,7 @@ flowchart TD
     APP["photopersons-application<br/>7 Anwendungsfälle"]
     DOM["photopersons-domain<br/>Kern: Werte, Ports, Verfahren"]
     SQL["adapter-sqlite"]
+    PLG["adapter-plugin<br/>Wasmtime"]
     VIS["adapter-vision"]
     SCN["adapter-scan"]
     PER["adapter-persistence"]
@@ -154,6 +155,7 @@ flowchart TD
     CLI --> SCN
     APP --> DOM
     SQL --> DOM
+    PLG --> DOM
     VIS --> DOM
     SCN --> DOM
     PER --> DOM
@@ -173,9 +175,10 @@ Adapter — der einzige Ort, an dem die Außenwelt bekannt ist (Architektur 8).
 | `cli` | Argumentabbildung und Ausgabe | 2.035 |
 | `infrastructure` | TOML-Konfiguration, Validierung, `tracing` | 1.244 |
 | `adapter-persistence` | In-Memory-Implementierung für Tests und Meldung | 375 |
+| `adapter-plugin` | Plugin-Host: lädt Ausgabe-Komponenten unter Wasmtime | 534 |
 | `adapter-scan` | Dateisystem als Bildquelle | 266 |
 
-Zusammen 15.803 Zeilen in 53 Dateien, Stand 0.1.0.
+Zusammen 16.989 Zeilen in 57 Dateien, Stand nach `plugin-system`.
 
 **Module im Kern**
 
@@ -190,9 +193,12 @@ Zusammen 15.803 Zeilen in 53 Dateien, Stand 0.1.0.
 | `export` | `ExportDocument` und die zugesagte Sortierung |
 | `ports` | elf Traits, jeweils mit Fehlervertrag |
 
-**Die elf Ports:** `PhotoRepository`, `PhotoSource`, `ImageLoader`, `FaceDetector`,
+**Die zwölf Ports:** `PhotoRepository`, `PhotoSource`, `ImageLoader`, `FaceDetector`,
 `FaceEmbedder`, `FaceStore`, `EmbeddingStore`, `ClusterStore`, `PersonStore`,
-`RecognitionStore`, `ExportStore`.
+`RecognitionStore`, `ExportStore`, `ExportFormatter`.
+
+`ExportFormatter` hat zwei Implementierungen: das eingebaute JSON und ein
+Ausgabe-Plugin. Beide sind gleichrangig; die Konfiguration entscheidet, welche läuft.
 
 # Laufzeitsicht {#section-runtime-view}
 
@@ -291,6 +297,17 @@ Kennungen im Log. EXIF ist aus.
 | Adapter | echtes SQLite, echte Migrationen, echte Constraints |
 | CLI | echter Prozess: Exit-Code, stdout, stderr |
 | Qualität | Clippy, Formatierung, Lizenzen, Release-Bau, NOTICE |
+
+**Plugins.** Ein Ausgabe-Plugin ist eine WASI-Component-Model-Komponente unter
+Wasmtime (`crates/adapter-plugin`). Die Schnittstelle steht in `wit/formatter.wit`;
+der Gast bekommt das Dokument als Wert und gibt eine Zeichenkette zurück. Er erhält
+eine `WasiCtx` ohne Verzeichnisse, Umgebung, Argumente und ohne Socket-Host, dazu
+Grenzen für Speicher (`StoreLimits`) und Rechenzeit (Fuel).
+
+Der Import von `wasi:io/poll` ist unvermeidlich, solange der Gast `std` benutzt —
+die Fähigkeit dahinter ist trotzdem nicht vorhanden. Geprüft wird das an einem Gast,
+der eine Datei schreiben will: Er scheitert, und der Test prüft, dass die Datei
+nicht entsteht.
 
 **Rückfall mit Ansage.** Wo das Programm eine Vorgabe verwirft (HDBSCAN → DBSCAN unter
 200 Gesichtern), steht das in der Ausgabe und im Log.

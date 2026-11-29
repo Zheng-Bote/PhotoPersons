@@ -6,6 +6,8 @@ Examples/
 # Build-Ausgaben
 /target/
 /dist/
+# Beispiel-Plugins sind eigene Crates außerhalb des Workspace.
+/plugins/*/target/
 
 # macOS
 .DS_Store

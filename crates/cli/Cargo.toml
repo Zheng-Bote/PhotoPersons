@@ -14,6 +14,7 @@ path = "src/main.rs"
 [dependencies]
 photopersons-application.workspace = true
 photopersons-adapter-persistence.workspace = true
+photopersons-adapter-plugin.workspace = true
 photopersons-adapter-scan.workspace = true
 photopersons-adapter-sqlite.workspace = true
 photopersons-adapter-vision.workspace = true

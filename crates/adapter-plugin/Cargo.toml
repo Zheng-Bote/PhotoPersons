@@ -1,0 +1,19 @@
+[package]
+name = "photopersons-adapter-plugin"
+description = "Plugin-Host: lädt WASI-Component-Model-Komponenten unter Wasmtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+photopersons-domain.workspace = true
+wasmtime.workspace = true
+wasmtime-wasi.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

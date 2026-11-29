@@ -8,7 +8,7 @@
 
 use crate::embedding::{Embedding, ModelName};
 use crate::error::{StorageError, VisionError};
-use crate::export::ExportPerson;
+use crate::export::{ExportDocument, ExportPerson, FormatError};
 use crate::face::{FaceToEmbed, PhotoToProcess, StoredFace};
 use crate::geometry::{FaceBox, Landmarks};
 use crate::ids::{ClusterId, FaceId, PersonId, PhotoId};
@@ -583,6 +583,21 @@ pub struct UnassignedFaces {
     pub with_embedding: Vec<(FaceId, Embedding)>,
     /// Gesichter ohne Vektor für das Modell.
     pub without_embedding: u64,
+}
+
+/// Macht aus einem Dokument eine Zeichenkette.
+///
+/// Der eingebaute JSON-Weg und ein Plugin sind gleichrangige Implementierungen
+/// dieses Ports; die Anwendung entscheidet, welche läuft. Ein Plugin erhält
+/// ausschließlich das Dokument als Wert — keine Ports, keinen Bestand.
+pub trait ExportFormatter: Send + Sync {
+    /// Formatiert das Dokument.
+    ///
+    /// # Errors
+    ///
+    /// Liefert [`FormatError::Failed`], wenn der Formatter nicht kann oder will;
+    /// die Meldung wird dem Nutzer gezeigt.
+    fn format(&self, document: &ExportDocument) -> Result<String, FormatError>;
 }
 
 /// Zugriff auf den Bestand für einen Export.

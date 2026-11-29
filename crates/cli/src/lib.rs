@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use photopersons_adapter_persistence::InMemoryPhotoRepository;
+use photopersons_adapter_plugin::WasmFormatter;
 use photopersons_adapter_scan::FsPhotoSource;
 use photopersons_adapter_sqlite::SqlitePhotoRepository;
 use photopersons_adapter_vision::{
@@ -169,6 +170,8 @@ pub enum CliError {
     Export(photopersons_application::ExportError),
     /// Das Zielverzeichnis eines Exports gibt es nicht.
     ExportTarget(String),
+    /// Ein Ausgabe-Plugin ließ sich nicht laden.
+    Plugin(photopersons_adapter_plugin::PluginError),
     /// Das Modell ließ sich nicht laden.
     Vision(VisionError),
 }
@@ -190,6 +193,7 @@ impl std::fmt::Display for CliError {
             Self::ExportTarget(path) => {
                 write!(f, "Das Zielverzeichnis gibt es nicht: {path}")
             }
+            Self::Plugin(error) => write!(f, "{error}"),
             Self::Vision(error) => write!(f, "Die Erkennung ist nicht möglich: {error}"),
         }
     }
@@ -248,6 +252,12 @@ impl From<photopersons_application::RecognizeError> for CliError {
 impl From<photopersons_application::ExportError> for CliError {
     fn from(value: photopersons_application::ExportError) -> Self {
         Self::Export(value)
+    }
+}
+
+impl From<photopersons_adapter_plugin::PluginError> for CliError {
+    fn from(value: photopersons_adapter_plugin::PluginError) -> Self {
+        Self::Plugin(value)
     }
 }
 
@@ -477,7 +487,20 @@ fn export(config: &Config, target: &Path) -> Result<(), CliError> {
     }
 
     let repository = SqlitePhotoRepository::open(&config.database.path)?;
-    let text = ExportService::new(&repository).run()?;
+
+    // Ein Plugin wird vor dem Schreiben geladen: Ein kaputtes Plugin soll den
+    // Bestand nicht erst auslesen und dann scheitern.
+    let text = match config.plugins.export.trim() {
+        "" => ExportService::new(&repository).run()?,
+        path => {
+            let formatter =
+                WasmFormatter::with_limits(path, config.plugins.fuel, config.plugins.memory_mb)?;
+            tracing::info!(plugin = %formatter.path().display(), "ausgabe-plugin geladen");
+            ExportService::new(&repository)
+                .with_formatter(&formatter)
+                .run()?
+        }
+    };
 
     std::fs::write(target, text.as_bytes())
         .map_err(|error| CliError::Path(format!("{}: {error}", target.display())))?;
