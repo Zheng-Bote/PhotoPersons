@@ -18,11 +18,11 @@ kommen, steht unter [Modelle](#modelle).
 **macOS (Apple Silicon):**
 
 ```bash
-curl -LO https://github.com/Zheng-Bote/PhotoPersons/releases/latest/download/photopersons-0.1.0-aarch64-apple-darwin.tar.gz
+curl -LO https://github.com/Zheng-Bote/PhotoPersons/releases/latest/download/photopersons-0.1.1-aarch64-apple-darwin.tar.gz
 curl -LO https://github.com/Zheng-Bote/PhotoPersons/releases/latest/download/SHA256SUMS
 shasum -a 256 -c SHA256SUMS --ignore-missing
-tar -xzf photopersons-0.1.0-aarch64-apple-darwin.tar.gz
-sudo install -m 755 photopersons-0.1.0-aarch64-apple-darwin/photopersons /usr/local/bin/
+tar -xzf photopersons-0.1.1-aarch64-apple-darwin.tar.gz
+sudo install -m 755 photopersons-0.1.1-aarch64-apple-darwin/photopersons /usr/local/bin/
 ```
 
 Das Binary ist nicht signiert. macOS hängt beim Herunterladen ein
@@ -40,8 +40,8 @@ Programms.
 **Debian und Ubuntu:**
 
 ```bash
-curl -LO https://github.com/Zheng-Bote/PhotoPersons/releases/latest/download/photopersons_0.1.0_amd64.deb
-sudo dpkg -i photopersons_0.1.0_amd64.deb
+curl -LO https://github.com/Zheng-Bote/PhotoPersons/releases/latest/download/photopersons_0.1.1_amd64.deb
+sudo dpkg -i photopersons_0.1.1_amd64.deb
 ```
 
 Das Paket bindet die glibc der Bauumgebung. Auf einem älteren System fehlt eine
@@ -73,7 +73,7 @@ Release-Workflow benutzt:
 ```bash
 cargo build --release --workspace
 tools/package.sh --binary target/release/photopersons \
-                 --version 0.1.0 \
+                 --version 0.1.1 \
                  --target aarch64-apple-darwin \
                  --out dist
 ```
