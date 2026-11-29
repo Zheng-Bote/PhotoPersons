@@ -8,6 +8,7 @@
 pub mod cluster;
 pub mod detect;
 pub mod embed;
+pub mod export;
 pub mod person;
 pub mod recognize;
 pub mod scan;
@@ -17,6 +18,7 @@ use std::sync::Arc;
 pub use cluster::{ClusterError, ClusterService, ClusterSummary};
 pub use detect::{DetectError, DetectService, DetectSummary};
 pub use embed::{EmbedError, EmbedService, EmbedSummary};
+pub use export::{ExportError, ExportService};
 pub use person::{AssignSummary, PersonError, PersonService};
 use photopersons_domain::{FaceDetector, FaceEmbedder, PhotoRepository, StorageError};
 pub use recognize::{RecognizeError, RecognizeService, RecognizeSummary};

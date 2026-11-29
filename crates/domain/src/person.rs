@@ -19,7 +19,8 @@ use std::fmt;
 /// Der Typ lässt nur Namen zu, die nicht leer sind und nicht nur aus Leerraum
 /// bestehen. Er trimmt **nicht** still: Ein Name mit führendem Leerzeichen
 /// bleibt so, wie er eingegeben wurde — sonst wäre unklar, was gespeichert ist.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize)]
+#[serde(transparent)]
 pub struct PersonName(String);
 
 impl PersonName {

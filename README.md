@@ -33,8 +33,8 @@ photopersons scan ~/Bilder        # erfasst den Bestand
 Ein Lauf ohne Unterbefehl setzt Logging und Konfiguration auf und meldet das
 wirksame Backend. `scan` erfasst Bilddateien, `detect`, `embed` und `cluster`
 führen durch die Pipeline, `assign-cluster` und `persons` machen aus Gruppen
-benannte Personen, `recognize` ordnet neue Gesichter zu. Die übrigen Befehle
-(`export`, …) entstehen mit ihren Features.
+benannte Personen, `recognize` ordnet neue Gesichter zu, `export` schreibt den
+Bestand als JSON. Die übrigen Befehle entstehen mit ihren Features.
 
 ### Fotobestand erfassen
 
@@ -221,6 +221,45 @@ unbekanntes Gesicht im zweiten zugeordnet, allein weil die Zuordnung aus Lauf ei
 Referenz geworden war. Zwei Läufe über denselben Bestand ergäben damit verschiedene
 Ergebnisse. Wer mehr Reichweite will, setzt `references = "all"` — und nimmt in Kauf,
 dass eine einmal falsche Zuordnung weitere nachzieht.
+
+### Bestand ausgeben
+
+```bash
+photopersons export personen.json
+```
+
+Schreibt den Bestand als JSON an den genannten Pfad: je Person Kennung, Name,
+Anzahl Gesichter und die Fotos mit ihren Dateipfaden.
+
+```json
+{
+  "version": 1,
+  "persons": [
+    {
+      "id": 1,
+      "name": "Anna",
+      "faces": 184,
+      "photos": [
+        { "id": 7, "paths": ["/fotos/2025-01-01_161231_001.jpg"] }
+      ]
+    }
+  ]
+}
+```
+
+**Die Ausgabe ist reproduzierbar.** Derselbe Bestand ergibt bytegleich dieselbe
+Datei — kein Zeitstempel, Personen nach Kennung, Fotos nach Kennung, Pfade
+alphabetisch. Damit lässt sich ein Export versionieren und vergleichen.
+
+Ein Foto mit zwei Fundstellen erscheint als ein Foto mit beiden Pfaden. Personen
+ohne Fotos erscheinen mit leerer Liste; der Bestand wird gezeigt, nicht gefiltert.
+
+Das Zielverzeichnis muss existieren — es wird nicht angelegt. Ein Tippfehler im
+Pfad soll auffallen, nicht still einen Verzeichnisbaum erzeugen.
+
+Im Export stehen **keine** Vektoren, keine Bildbereiche und keine EXIF-Daten.
+Enthalten sind Personennamen und Dateipfade; das ist der Zweck des Befehls und
+zugleich der Grund, ihn nur dorthin zu schreiben, wo er hin soll.
 
 **Ein Modell wird nicht mitgeliefert.** Es muss als ONNX-Datei vorliegen, und
 der Pfad steht in `models.detector`. Fehlt sie, endet der Befehl mit einer

@@ -9,6 +9,7 @@
 pub mod cluster;
 pub mod embedding;
 pub mod error;
+pub mod export;
 pub mod face;
 pub mod geometry;
 pub mod ids;
@@ -23,15 +24,16 @@ pub use cluster::{
 };
 pub use embedding::{EMBEDDING_DIMENSIONS, Embedding, ModelName};
 pub use error::{DomainError, StorageError, VisionError};
+pub use export::{ExportDocument, ExportPerson, ExportPhoto};
 pub use face::{FaceToEmbed, PhotoToProcess, StoredFace};
 pub use geometry::{FaceBox, Landmark, Landmarks};
 pub use ids::{ClusterId, FaceId, PersonId, PhotoId};
 pub use person::{PersonName, StoredPerson};
 pub use photo::{PhotoPath, Sha256Digest};
 pub use ports::{
-    ClusterStore, DetectedFace, EmbeddingScope, EmbeddingStore, FaceDetector, FaceEmbedder,
-    FaceStore, HashOutcome, ImageFormat, ImageLoader, ImageRef, PersonStore, PhotoRepository,
-    PhotoSource, RecognitionStore, StoredCluster, UnassignedFaces,
+    ClusterStore, DetectedFace, EmbeddingScope, EmbeddingStore, ExportStore, FaceDetector,
+    FaceEmbedder, FaceStore, HashOutcome, ImageFormat, ImageLoader, ImageRef, PersonStore,
+    PhotoRepository, PhotoSource, RecognitionStore, StoredCluster, UnassignedFaces,
 };
 pub use recognition::{Outcome, RecognitionSettings, Reference, ReferenceScope, recognize};
 pub use scan::{ScanError, SourceFile, StoredFile};

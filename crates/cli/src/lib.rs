@@ -19,7 +19,8 @@ use photopersons_adapter_vision::{
 };
 use photopersons_application::{
     Application, ClusterService, ClusterSummary, DetectService, DetectSummary, EmbedService,
-    EmbedSummary, PersonService, RecognizeService, RecognizeSummary, ScanService, ScanSummary,
+    EmbedSummary, ExportService, PersonService, RecognizeService, RecognizeSummary, ScanService,
+    ScanSummary,
 };
 use photopersons_domain::{
     ClusterId, FaceDetector, FaceEmbedder, PersonId, ScanError, StorageError, VisionError,
@@ -97,6 +98,12 @@ pub enum Command {
         #[arg(value_name = "NAME")]
         name: String,
     },
+    /// Schreibt den Bestand als JSON an den genannten Pfad.
+    Export {
+        /// Zieldatei; ein vorhandenes Elternverzeichnis wird vorausgesetzt.
+        #[arg(value_name = "ZIEL")]
+        target: PathBuf,
+    },
     /// Führt zwei Personen zusammen; die Quelle verschwindet.
     MergePersons {
         /// Person, die bleibt.
@@ -158,6 +165,10 @@ pub enum CliError {
     Person(photopersons_application::PersonError),
     /// Das Zuordnen ist gescheitert.
     Recognize(photopersons_application::RecognizeError),
+    /// Das Ausgeben ist gescheitert.
+    Export(photopersons_application::ExportError),
+    /// Das Zielverzeichnis eines Exports gibt es nicht.
+    ExportTarget(String),
     /// Das Modell ließ sich nicht laden.
     Vision(VisionError),
 }
@@ -175,6 +186,10 @@ impl std::fmt::Display for CliError {
             Self::Cluster(error) => write!(f, "{error}"),
             Self::Person(error) => write!(f, "{error}"),
             Self::Recognize(error) => write!(f, "{error}"),
+            Self::Export(error) => write!(f, "{error}"),
+            Self::ExportTarget(path) => {
+                write!(f, "Das Zielverzeichnis gibt es nicht: {path}")
+            }
             Self::Vision(error) => write!(f, "Die Erkennung ist nicht möglich: {error}"),
         }
     }
@@ -227,6 +242,12 @@ impl From<photopersons_application::PersonError> for CliError {
 impl From<photopersons_application::RecognizeError> for CliError {
     fn from(value: photopersons_application::RecognizeError) -> Self {
         Self::Recognize(value)
+    }
+}
+
+impl From<photopersons_application::ExportError> for CliError {
+    fn from(value: photopersons_application::ExportError) -> Self {
+        Self::Export(value)
     }
 }
 
@@ -283,6 +304,7 @@ pub fn execute(cli: &Cli) -> Result<(), CliError> {
         Some(Command::Embed) => embed(&config),
         Some(Command::Cluster) => cluster(&config),
         Some(Command::Recognize) => recognize(&config),
+        Some(Command::Export { target }) => export(&config, target),
         Some(Command::AssignCluster { cluster, name }) => assign_cluster(&config, *cluster, name),
         Some(Command::Persons) => persons(&config),
         Some(Command::RenamePerson { person, name }) => rename_person(&config, *person, name),
@@ -440,6 +462,29 @@ fn cluster(config: &Config) -> Result<(), CliError> {
     .with_persons(&repository)
     .run()?;
     print_cluster_summary(&summary);
+    Ok(())
+}
+
+fn export(config: &Config, target: &Path) -> Result<(), CliError> {
+    // Kein `create_dir_all`: Ein Werkzeug, das Verzeichnisse anlegt, legt sie
+    // irgendwann am falschen Ort an. Ein Tippfehler im Pfad soll auffallen,
+    // nicht still ein Baum entstehen.
+    match target.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() && !parent.is_dir() => {
+            return Err(CliError::ExportTarget(parent.display().to_string()));
+        }
+        _ => {}
+    }
+
+    let repository = SqlitePhotoRepository::open(&config.database.path)?;
+    let text = ExportService::new(&repository).run()?;
+
+    std::fs::write(target, text.as_bytes())
+        .map_err(|error| CliError::Path(format!("{}: {error}", target.display())))?;
+
+    tracing::info!(target = %target.display(), bytes = text.len(), "export geschrieben");
+    println!("geschrieben:  {}", target.display());
+    println!("bytes:        {}", text.len());
     Ok(())
 }
 
