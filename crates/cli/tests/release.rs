@@ -103,10 +103,16 @@ fn package_names_carry_the_version() {
             .any(|name| name.contains(version) && name.ends_with(".tar.gz")),
         "kein Tarball mit {version}: {names:?}"
     );
+    // Endung über `Path`, nicht über `ends_with`: Der Lint verbietet
+    // Groß-/Kleinschreibungsvergleiche auf Endungen, und ein Dateiname ist ein
+    // Pfad, kein Text.
     assert!(
-        names
-            .iter()
-            .any(|name| name.contains(version) && name.ends_with(".deb")),
+        names.iter().any(|name| {
+            name.contains(version)
+                && Path::new(name)
+                    .extension()
+                    .is_some_and(|value| value.eq_ignore_ascii_case("deb"))
+        }),
         "kein .deb mit {version}: {names:?}"
     );
 }
