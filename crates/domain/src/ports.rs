@@ -8,6 +8,7 @@
 
 use crate::embedding::{Embedding, ModelName};
 use crate::error::{StorageError, VisionError};
+use crate::export::ExportPerson;
 use crate::face::{FaceToEmbed, PhotoToProcess, StoredFace};
 use crate::geometry::{FaceBox, Landmarks};
 use crate::ids::{ClusterId, FaceId, PersonId, PhotoId};
@@ -582,6 +583,22 @@ pub struct UnassignedFaces {
     pub with_embedding: Vec<(FaceId, Embedding)>,
     /// Gesichter ohne Vektor für das Modell.
     pub without_embedding: u64,
+}
+
+/// Zugriff auf den Bestand für einen Export.
+///
+/// Der Port liefert bereits die Kernstruktur: Welche Pfade zu welchem Foto
+/// gehören, ist eine Frage an den Bestand und nicht an die Anwendung.
+pub trait ExportStore: Send + Sync {
+    /// Alle Personen mit ihren Gesichtern und Fotos.
+    ///
+    /// Personen ohne Fotos sind enthalten, mit leerer Liste — der Bestand wird
+    /// gezeigt, nicht gefiltert.
+    ///
+    /// # Errors
+    ///
+    /// Liefert [`StorageError::Unavailable`], wenn der Speicher nicht erreichbar ist.
+    fn export_persons(&self) -> Result<Vec<ExportPerson>, StorageError>;
 }
 
 /// Zugriff auf die Daten, die eine Erkennung braucht.

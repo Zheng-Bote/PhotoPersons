@@ -191,3 +191,92 @@ fn recognize_on_empty_bestand_reports_zeros() {
     assert!(text.contains("unbekannt:    0"), "{text}");
     assert!(text.contains("übersprungen: 0"), "{text}");
 }
+
+// export AC-1: Ein nicht vorhandenes Elternverzeichnis wird mit dem Pfad
+// abgelehnt — und nicht angelegt.
+#[test]
+fn export_rejects_missing_directory() {
+    let (directory, config) = empty_bestand();
+    let target = directory.path().join("gibt-es-nicht").join("bestand.json");
+
+    let output = run(&[
+        "--config",
+        &config,
+        "export",
+        target.to_str().expect("Pfad"),
+    ]);
+
+    assert!(!output.status.success());
+    let message = stderr(&output);
+    assert!(message.contains("gibt-es-nicht"), "{message}");
+    assert!(
+        !target.parent().expect("Eltern").exists(),
+        "kein Verzeichnis angelegt"
+    );
+}
+
+// export AC-1: Ein gültiger Pfad wird geschrieben; die Datei ist lesbar und
+// enthält das Dokument.
+#[test]
+fn export_writes_the_file() {
+    let (directory, config) = empty_bestand();
+    let target = directory.path().join("bestand.json");
+
+    let output = run(&[
+        "--config",
+        &config,
+        "export",
+        target.to_str().expect("Pfad"),
+    ]);
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = std::fs::read_to_string(&target).expect("Datei lesbar");
+    assert!(text.starts_with('{'), "{text}");
+    assert!(text.contains("\"version\": 1"), "{text}");
+    assert!(text.ends_with('\n'), "abschließender Zeilenumbruch");
+}
+
+// export AC-7: Ein zweiter Export ersetzt die Datei vollständig.
+#[test]
+fn second_export_replaces_the_file() {
+    let (directory, config) = empty_bestand();
+    let target = directory.path().join("bestand.json");
+    // Reste eines vorigen Laufs, die nicht überleben dürfen.
+    std::fs::write(&target, "{\"alt\": \"inhalt\", \"version\": 1}").expect("Vorbesetzung");
+
+    let output = run(&[
+        "--config",
+        &config,
+        "export",
+        target.to_str().expect("Pfad"),
+    ]);
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = std::fs::read_to_string(&target).expect("Datei lesbar");
+    assert!(!text.contains("alt"), "kein Rest: {text}");
+    assert!(text.contains("\"persons\": []"), "{text}");
+}
+
+// export AC-3: Zwei Aufrufe auf denselben Bestand ergeben dieselbe Datei.
+#[test]
+fn exports_are_reproducible() {
+    let (directory, config) = empty_bestand();
+    let first = directory.path().join("eins.json");
+    let second = directory.path().join("zwei.json");
+
+    for target in [&first, &second] {
+        let output = run(&[
+            "--config",
+            &config,
+            "export",
+            target.to_str().expect("Pfad"),
+        ]);
+        assert!(output.status.success(), "{}", stderr(&output));
+    }
+
+    assert_eq!(
+        std::fs::read(&first).expect("eins"),
+        std::fs::read(&second).expect("zwei"),
+        "bytegleich"
+    );
+}

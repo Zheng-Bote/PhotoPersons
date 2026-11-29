@@ -1097,6 +1097,7 @@ version = "0.1.0"
 dependencies = [
  "photopersons-adapter-persistence",
  "photopersons-domain",
+ "serde_json",
  "tracing",
  "tracing-subscriber",
 ]
@@ -1121,6 +1122,9 @@ dependencies = [
 [[package]]
 name = "photopersons-domain"
 version = "0.1.0"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "photopersons-infrastructure"
