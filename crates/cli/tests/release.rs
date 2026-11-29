@@ -1,0 +1,143 @@
+//! Tests der Versionsauslieferung.
+//!
+//! Sie vergleichen gegen die Version aus dem Build (`CARGO_PKG_VERSION`) und
+//! gegen `Cargo.toml`, nicht gegen ein Literal. Ein hingeschriebenes "0.1.1"
+//! wäre beim nächsten Sprung falsch und würde die Prüfung wertlos machen.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn workspace_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("Workspace-Wurzel")
+        .to_path_buf()
+}
+
+/// Die Version aus `[workspace.package]` in `Cargo.toml`.
+fn workspace_version() -> String {
+    let manifest =
+        std::fs::read_to_string(workspace_root().join("Cargo.toml")).expect("Cargo.toml");
+    let mut in_package = false;
+    for line in manifest.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("[workspace.package]") {
+            in_package = true;
+            continue;
+        }
+        if in_package {
+            if trimmed.starts_with('[') {
+                break;
+            }
+            if let Some(rest) = trimmed.strip_prefix("version") {
+                return rest
+                    .trim_start_matches([' ', '='])
+                    .trim_matches('"')
+                    .to_owned();
+            }
+        }
+    }
+    panic!("keine Version in [workspace.package]");
+}
+
+// release-zero-one-one AC-1: Das gebaute Binary meldet die Version aus dem
+// Workspace-Paket.
+#[test]
+fn binary_reports_workspace_version() {
+    let output = Command::new(env!("CARGO_BIN_EXE_photopersons"))
+        .arg("--version")
+        .output()
+        .expect("photopersons ausführbar");
+
+    assert!(output.status.success());
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(
+        text.trim(),
+        format!("photopersons {}", env!("CARGO_PKG_VERSION"))
+    );
+    assert_eq!(
+        workspace_version(),
+        env!("CARGO_PKG_VERSION"),
+        "Cargo.toml und Build sind auseinandergelaufen"
+    );
+}
+
+// release-zero-one-one AC-2: Der Paketbau übernimmt die Version in die
+// Dateinamen, und die Prüfsummendatei passt dazu.
+#[test]
+fn package_names_carry_the_version() {
+    let directory = tempfile::tempdir().expect("Verzeichnis");
+    let binary = directory.path().join("photopersons");
+    std::fs::write(&binary, b"#!/bin/sh\necho photopersons\n").expect("Ersatz-Binary");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).expect("Rechte");
+    }
+    let out = directory.path().join("dist");
+    let version = env!("CARGO_PKG_VERSION");
+
+    let output = Command::new(workspace_root().join("tools/package.sh"))
+        .args(["--binary", binary.to_str().expect("Pfad")])
+        .args(["--version", version])
+        .args(["--target", "x86_64-unknown-linux-gnu"])
+        .args(["--out", out.to_str().expect("Pfad")])
+        .output()
+        .expect("package.sh");
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let names: Vec<String> = std::fs::read_dir(&out)
+        .expect("Ausgabe")
+        .filter_map(Result::ok)
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        names
+            .iter()
+            .any(|name| name.contains(version) && name.ends_with(".tar.gz")),
+        "kein Tarball mit {version}: {names:?}"
+    );
+    assert!(
+        names
+            .iter()
+            .any(|name| name.contains(version) && name.ends_with(".deb")),
+        "kein .deb mit {version}: {names:?}"
+    );
+}
+
+// release-zero-one-one AC-3: Die README nennt Dateinamen, die zur Version aus
+// dem Workspace passen — sonst zeigt sie im Release auf 404.
+#[test]
+fn readme_names_match_the_version() {
+    let readme = std::fs::read_to_string(workspace_root().join("README.md")).expect("README");
+    let version = workspace_version();
+
+    for expected in [
+        format!("photopersons-{version}-aarch64-apple-darwin.tar.gz"),
+        format!("photopersons_{version}_amd64.deb"),
+    ] {
+        assert!(
+            readme.contains(&expected),
+            "die README nennt {expected} nicht"
+        );
+    }
+}
+
+// release-zero-one-one AC-4: Die Architekturdokumentation nennt den Stand, den
+// sie beschreibt.
+#[test]
+fn architecture_names_the_release() {
+    let text = std::fs::read_to_string(workspace_root().join("docs/arc42.md")).expect("arc42");
+    let version = workspace_version();
+
+    assert!(
+        text.contains(&format!("release: {version}")),
+        "arc42 nennt release: {version} nicht"
+    );
+}
