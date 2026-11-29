@@ -384,3 +384,21 @@ fn missing_plugin_names_the_path() {
     assert!(message.contains("/gibt/es/nicht/plugin.wasm"), "{message}");
     assert!(!target.exists());
 }
+
+// plugin-system AC-1: Die Hilfe zu `export` behauptet nicht mehr, die Ausgabe
+// sei immer JSON — seit den Plugins kommt das Format aus der Konfiguration.
+#[test]
+fn export_help_does_not_promise_json_only() {
+    let output = run(&["export", "--help"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let help = stdout(&output);
+
+    assert!(
+        !help.contains("Schreibt den Bestand als JSON"),
+        "die Hilfe behauptet weiter nur JSON: {help}"
+    );
+    assert!(
+        help.contains("Plugin"),
+        "die Hilfe nennt die konfigurierbare Ausgabe nicht: {help}"
+    );
+}
