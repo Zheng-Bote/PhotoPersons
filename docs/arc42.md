@@ -1,6 +1,6 @@
 ---
 status: active
-release: 0.1.0
+release: 0.1.1
 ---
 <!--
 Gliederung: arc42-Template 9.1, © Dr. Peter Hruschka, Dr. Gernot Starke und Mitwirkende, https://arc42.org
@@ -13,7 +13,7 @@ Geändert: deutsche Übersetzung der Gliederung, Hilfetexte gekürzt (SDD Studio
 Gliederung nach dem [arc42](https://arc42.org)-Template 9.1 (© Dr. Peter Hruschka,
 Dr. Gernot Starke und Mitwirkende), lizenziert unter
 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/); deutsche Fassung der
-Gliederung. Stand **0.1.0** (2026-11-29). Nachgeführt je Release, nicht als Feature
+Gliederung. Stand **0.1.1** (2026-11-29). Nachgeführt je Release, nicht als Feature
 geplant (`docs/notes/roadmap.md`).
 
 Ranghöchstes Artefakt bleibt `constitution.md`. Wo diese Dokumentation ihr
@@ -27,7 +27,7 @@ PhotoPersons findet Gesichter in großen lokalen Fotobeständen, gruppiert sie, 
 Gruppen benannte Personen, ordnet neue Fotos zu und gibt den Bestand als JSON aus.
 Vollständig lokal: keine Cloud, kein Konto, keine Telemetrie.
 
-Zwölf Features sind umgesetzt und archiviert, jedes mit PRD, Tech Spec und Tests je
+Dreizehn Features sind umgesetzt und archiviert, jedes mit PRD, Tech Spec und Tests je
 Akzeptanzkriterium. Sieben davon bilden die Pipeline:
 
 ```text
@@ -36,7 +36,8 @@ scan → detect → embed → cluster → assign-cluster → persons → recogni
 
 Dazu vier, die keinen eigenen Befehl haben: `workspace-scaffold` (Grundgerüst),
 `detector-accuracy` und `clustering-fallback` (Korrekturen aus Messungen),
-`release-build-fix` (Bau auf macOS). Das zwölfte ist `packaging`.
+`release-build-fix` (Bau auf macOS). Das zwölfte ist `packaging`, das dreizehnte
+`plugin-system` (Ausgabe-Plugins unter Wasmtime).
 
 Details je Feature stehen im jeweiligen archivierten PRD; die Regeln in
 `constitution.md`.
