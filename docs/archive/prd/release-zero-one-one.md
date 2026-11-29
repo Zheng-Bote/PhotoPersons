@@ -1,6 +1,6 @@
 ---
 feature: release-zero-one-one
-status: draft
+status: archived
 archive-after:
 touches:
   - Cargo.toml

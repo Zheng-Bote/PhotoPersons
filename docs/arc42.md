@@ -24,7 +24,8 @@ widerspricht, gilt die Verfassung.
 ## Aufgabenstellung {#_requirements_overview}
 
 PhotoPersons findet Gesichter in großen lokalen Fotobeständen, gruppiert sie, macht aus
-Gruppen benannte Personen, ordnet neue Fotos zu und gibt den Bestand als JSON aus.
+Gruppen benannte Personen, ordnet neue Fotos zu und gibt den Bestand aus — als JSON
+oder in einem Format, das ein Plugin liefert.
 Vollständig lokal: keine Cloud, kein Konto, keine Telemetrie.
 
 Dreizehn Features sind umgesetzt und archiviert, jedes mit PRD, Tech Spec und Tests je

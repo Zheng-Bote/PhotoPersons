@@ -99,7 +99,10 @@ pub enum Command {
         #[arg(value_name = "NAME")]
         name: String,
     },
-    /// Schreibt den Bestand als JSON an den genannten Pfad.
+    /// Schreibt den Bestand an den genannten Pfad.
+    ///
+    /// Das Format ist JSON, solange kein Ausgabe-Plugin konfiguriert ist
+    /// (`[plugins] export`).
     Export {
         /// Zieldatei; ein vorhandenes Elternverzeichnis wird vorausgesetzt.
         #[arg(value_name = "ZIEL")]
