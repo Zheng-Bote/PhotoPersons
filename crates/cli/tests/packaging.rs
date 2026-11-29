@@ -395,4 +395,21 @@ fn release_workflow_runs_on_tag_and_publishes() {
         workflow.contains("permissions:") && workflow.contains("contents: write"),
         "ohne Schreibrecht am Release bricht das Hochladen ab"
     );
+
+    // `gh release` braucht ein Git-Repository. Der publish-Job lädt nur
+    // Artefakte; ohne eigenen Checkout bricht er mit "not a git repository"
+    // ab. Genau das passierte im ersten Lauf, nachdem beide Paketjobs
+    // erfolgreich waren — der Fehler kostete einen Tag.
+    let publish = workflow
+        .split("publish:")
+        .nth(1)
+        .expect("publish-Job fehlt");
+    assert!(
+        publish.contains("actions/checkout"),
+        "publish-Job ohne checkout: gh release scheitert an fehlendem .git"
+    );
+    assert!(
+        publish.contains("fetch-depth: 0"),
+        "ohne Historie kann --generate-notes keine Notes bauen"
+    );
 }
