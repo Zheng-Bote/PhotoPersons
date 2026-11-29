@@ -27,15 +27,19 @@ PhotoPersons findet Gesichter in großen lokalen Fotobeständen, gruppiert sie, 
 Gruppen benannte Personen, ordnet neue Fotos zu und gibt den Bestand als JSON aus.
 Vollständig lokal: keine Cloud, kein Konto, keine Telemetrie.
 
-Elf Features sind umgesetzt, jedes mit PRD, Tech Spec und Tests je Akzeptanzkriterium;
-die abgeschlossenen Dokumente liegen in `docs/archive/`:
+Zwölf Features sind umgesetzt und archiviert, jedes mit PRD, Tech Spec und Tests je
+Akzeptanzkriterium. Sieben davon bilden die Pipeline:
 
 ```text
 scan → detect → embed → cluster → assign-cluster → persons → recognize → export
 ```
 
-Dazu `rename-person` und `merge-persons`. Details je Feature stehen im jeweiligen
-archivierten PRD; die Regeln in `constitution.md`.
+Dazu vier, die keinen eigenen Befehl haben: `workspace-scaffold` (Grundgerüst),
+`detector-accuracy` und `clustering-fallback` (Korrekturen aus Messungen),
+`release-build-fix` (Bau auf macOS). Das zwölfte ist `packaging`.
+
+Details je Feature stehen im jeweiligen archivierten PRD; die Regeln in
+`constitution.md`.
 
 **Was das Werkzeug nicht ist:** keine Identifikation von Personen, die es nicht kennt,
 keine biometrische Verifikation, kein Dienst. Es benennt Gruppen und ordnet zu, was der
@@ -242,8 +246,16 @@ flowchart LR
     end
 ```
 
-Ein Binary, eine Datenbank, keine Dienste. `cargo build --release` erzeugt das Artefakt;
-Paketierung (Homebrew, `.deb`, AppImage) ist Roadmap-Position 10 und **nicht** umgesetzt.
+Ein Binary, eine Datenbank, keine Dienste.
+
+**Auslieferung.** Ein Tag `v*` löst `.github/workflows/release.yml` aus: je Plattform ein
+Tarball, für Linux zusätzlich ein `.deb`, dazu eine `SHA256SUMS` und die
+Homebrew-Formel mit passender Prüfsumme. Gebaut wird `tools/package.sh` — dasselbe
+Werkzeug, das lokal läuft. AppImage ist **nicht** umgesetzt; Begründung im archivierten
+PRD `packaging`.
+
+Die Pakete enthalten das Programm, **nicht** die Modelle: Gewichte sind lizenzrechtlich
+nicht frei weitergebbar und würden das Artefakt vervielfachen.
 
 # Querschnittliche Konzepte {#section-concepts}
 
@@ -332,7 +344,9 @@ neue Modell nicht gefunden, statt mit fremden Vektoren verglichen zu werden.
 | Detektion ist der Engpass | 331 ms je Foto, ~9 h für 100.000 | Wer die Laufzeit halbieren will, arbeitet dort |
 | Kein `--dry-run` für `recognize` | Erster Lauf auf fremdem Bestand nicht vorab prüfbar | Kandidat für 0.2 |
 | Diese Datei wird durch kein Gate erzwungen | Sie kann veralten, ohne dass es auffällt | Bewusst in dieser Tabelle; Nachführung ist Zusage, nicht Mechanik |
-| Paketierung fehlt | Kein installierbares Artefakt | Roadmap-Position 10, nach 0.1.0 |
+| `.deb` bindet die glibc des Bau-Runners | Ältere Distributionen scheitern an einer Symbolversion | `Depends` nennt keine Mindestversion, weil sie vom Runner abhängt — ehrlicher als geraten |
+| Kein Homebrew-Tap, kein apt-Repository | `brew install` ist kein Weg, solange niemand einen Tap anlegt | Formel liegt jedem Release bei; ein Tap wäre eine Betriebszusage |
+| Keine Signierung des macOS-Binary | Gatekeeper blockiert den ersten Start | In der README benannt, mit dem Schritt zum Entfernen des Quarantäne-Merkmals |
 
 # Glossar {#section-glossary}
 
