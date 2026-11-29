@@ -110,7 +110,48 @@ impl std::error::Error for PluginError {}
 struct State {
     wasi: WasiCtx,
     table: ResourceTable,
+    limiter: Limiter,
+}
+
+/// Speichergrenze, die mitzählt, ob sie etwas abgelehnt hat.
+///
+/// Warum nicht einfach `StoreLimits`? Weil sich ein Limitabbruch sonst nur am
+/// Fehlertext erkennen lässt — und der unterscheidet sich je Plattform. Unter
+/// Linux meldet eine Fuel-Erschöpfung nur einen Trap mit Backtrace, ohne das
+/// Wort „fuel". Ein Test, der auf Textmatch baut, ist dann grün auf macOS und
+/// rot auf Linux. Diese Struktur merkt sich die Ablehnung selbst.
+struct Limiter {
     limits: StoreLimits,
+    denied_memory: bool,
+}
+
+impl wasmtime::ResourceLimiter for Limiter {
+    fn memory_growing(
+        &mut self,
+        current: usize,
+        desired: usize,
+        maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        let allowed = self.limits.memory_growing(current, desired, maximum)?;
+        if !allowed {
+            self.denied_memory = true;
+        }
+        Ok(allowed)
+    }
+
+    fn table_growing(
+        &mut self,
+        current: usize,
+        desired: usize,
+        maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        self.limits.table_growing(current, desired, maximum)
+    }
+
+    fn memory_grow_failed(&mut self, error: wasmtime::Error) -> wasmtime::Result<()> {
+        self.denied_memory = true;
+        self.limits.memory_grow_failed(error)
+    }
 }
 
 impl WasiView for State {
@@ -209,7 +250,7 @@ impl WasmFormatter {
         // ein Fehler — und würde als „fremde Schnittstelle" gemeldet, was
         // falsch wäre.
         probe
-            .instantiate_with(PROBE_FUEL, usize::MAX)
+            .probe()
             .map_err(|reason| PluginError::ForeignInterface {
                 path: path.clone(),
                 reason,
@@ -231,12 +272,8 @@ impl WasmFormatter {
         &self.path
     }
 
-    /// Baut einen Store und eine Instanz mit den übergebenen Grenzen.
-    fn instantiate_with(
-        &self,
-        fuel: u64,
-        memory_bytes: usize,
-    ) -> Result<(Store<State>, Formatter), String> {
+    /// Baut einen Store mit den übergebenen Grenzen.
+    fn build_store(&self, fuel: u64, memory_bytes: usize) -> Result<Store<State>, String> {
         let limits = StoreLimitsBuilder::new().memory_size(memory_bytes).build();
         let mut store = Store::new(
             &self.engine,
@@ -244,35 +281,50 @@ impl WasmFormatter {
                 // Leer: keine Verzeichnisse, keine Umgebung, keine Argumente.
                 wasi: WasiCtxBuilder::new().build(),
                 table: ResourceTable::new(),
-                limits,
+                limiter: Limiter {
+                    limits,
+                    denied_memory: false,
+                },
             },
         );
-        store.limiter(|state| &mut state.limits);
+        store.limiter(|state| &mut state.limiter);
         store.set_fuel(fuel).map_err(|error| error.to_string())?;
+        Ok(store)
+    }
 
+    /// Instanziiert die Komponente in einen fertigen Store.
+    fn instantiate_in(&self, store: &mut Store<State>) -> Result<Formatter, String> {
         let mut linker = Linker::<State>::new(&self.engine);
         wasmtime_wasi::p2::add_to_linker_sync(&mut linker).map_err(|error| error.to_string())?;
+        Formatter::instantiate(store, &self.component, &linker)
+            .map_err(|error| first_line(&error.to_string()))
+    }
 
-        let instance = Formatter::instantiate(&mut store, &self.component, &linker)
-            .map_err(|error| first_line(&error.to_string()))?;
-        Ok((store, instance))
+    /// Prüft beim Laden, dass die Schnittstelle stimmt — mit eigenen Grenzen.
+    fn probe(&self) -> Result<(), String> {
+        let mut store = self.build_store(PROBE_FUEL, usize::MAX)?;
+        self.instantiate_in(&mut store).map(|_| ())
     }
 }
 
 impl WasmFormatter {
-    /// Ordnet eine Fehlermeldung ein: Limit, Sandbox oder gewöhnlicher Fehler.
+    /// Ordnet einen Abbruch ein: Speicherlimit, Fuel oder gewöhnlicher Fehler.
     ///
-    /// Ein Limitabbruch ist kein gewöhnlicher Fehler — der Nutzer soll wissen,
-    /// welches Limit gegriffen hat, sonst sucht er den Fehler im Plugin.
-    fn classify(&self, reason: &str) -> FormatError {
-        let lower = reason.to_lowercase();
-        if lower.contains("fuel") {
+    /// Die Einordnung liest den **Zustand** des Stores, nicht den Fehlertext.
+    /// Der Text unterscheidet sich je Plattform: Unter Linux meldet eine
+    /// Fuel-Erschöpfung nur einen Trap mit Backtrace, ohne das Wort „fuel".
+    /// Ein Test, der auf Textmatch baut, wäre grün auf macOS und rot auf Linux —
+    /// genau das passierte im ersten CI-Lauf.
+    fn classify(&self, store: &Store<State>, reason: &str) -> FormatError {
+        let memory_denied = store.data().limiter.denied_memory;
+        let fuel_gone = matches!(store.get_fuel(), Ok(0) | Err(_));
+        if fuel_gone && !memory_denied {
             FormatError::Failed(format!(
                 "{} hat das Fuel-Limit von {} überschritten",
                 self.path.display(),
                 self.fuel
             ))
-        } else if lower.contains("memory") {
+        } else if memory_denied {
             FormatError::Failed(format!(
                 "{} hat das Speicherlimit von {} Bytes überschritten",
                 self.path.display(),
@@ -289,12 +341,16 @@ impl WasmFormatter {
 
 impl ExportFormatter for WasmFormatter {
     fn format(&self, document: &ExportDocument) -> Result<String, FormatError> {
+        let mut store = self
+            .build_store(self.fuel, self.memory_bytes)
+            .map_err(|reason| FormatError::Failed(format!("{}: {reason}", self.path.display())))?;
+
         // Die Instanziierung kann selbst an den Grenzen scheitern — ein
         // Speicherlimit unter der Mindestgröße des Moduls fällt hier auf, nicht
         // beim Aufruf. Beide Wege laufen deshalb durch dieselbe Einordnung.
-        let (mut store, instance) = match self.instantiate_with(self.fuel, self.memory_bytes) {
-            Ok(pair) => pair,
-            Err(reason) => return Err(self.classify(&reason)),
+        let instance = match self.instantiate_in(&mut store) {
+            Ok(instance) => instance,
+            Err(reason) => return Err(self.classify(&store, &reason)),
         };
 
         let wit_document = to_wit(document);
@@ -302,7 +358,7 @@ impl ExportFormatter for WasmFormatter {
         match instance.call_format(&mut store, &wit_document) {
             Ok(Ok(text)) => Ok(text),
             Ok(Err(message)) => Err(FormatError::Failed(message)),
-            Err(trap) => Err(self.classify(&trap.to_string())),
+            Err(trap) => Err(self.classify(&store, &trap.to_string())),
         }
     }
 }

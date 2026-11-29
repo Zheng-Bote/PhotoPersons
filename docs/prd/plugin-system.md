@@ -8,6 +8,8 @@ touches:
   - crates/**
   - README.md
   - sdd.config.yaml
+  - .gitignore
+  - docs/arc42.md
   - plugins/**
   - wit/**
 ---
