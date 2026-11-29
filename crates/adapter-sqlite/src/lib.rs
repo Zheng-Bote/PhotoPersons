@@ -464,23 +464,26 @@ impl FaceStore for SqlitePhotoRepository {
             .query_map(
                 params![i64::try_from(photo.get()).unwrap_or(0), model.as_str()],
                 |row| {
-                    let mut values = Vec::with_capacity(16);
-                    values.push(row.get::<_, i64>(0)?);
-                    for index in 1..6 {
+                    let mut values = Vec::with_capacity(5);
+                    for index in 0..5 {
                         values.push(row.get::<_, i64>(index)?);
                     }
+                    // `confidence` ist REAL. Sie als Ganzzahl zu lesen ließ jede
+                    // Abfrage mit Treffern scheitern — aufgefallen erst, als der
+                    // Adapter eigene Tests bekam.
+                    let confidence = row.get::<_, f64>(5)?;
                     let mut flat = Vec::with_capacity(10);
                     for index in 6..16 {
                         flat.push(row.get::<_, Option<f64>>(index)?);
                     }
-                    Ok((values, flat))
+                    Ok((values, confidence, flat))
                 },
             )
             .map_err(|error| unavailable(&error))?;
 
         let mut faces = Vec::new();
         for row in rows {
-            let (values, flat) = row.map_err(|error| unavailable(&error))?;
+            let (values, confidence, flat) = row.map_err(|error| unavailable(&error))?;
             let area = FaceBox::new(
                 u32::try_from(values[1]).unwrap_or(0),
                 u32::try_from(values[2]).unwrap_or(0),
@@ -491,7 +494,7 @@ impl FaceStore for SqlitePhotoRepository {
             // Die Zuversicht wurde als f64 gespeichert; sie stammt aus einem
             // f32 und kehrt dahin zurück.
             #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
-            let confidence = values[5] as f32;
+            let confidence = confidence as f32;
             let mut stored = StoredFace::new(photo, area, confidence, model.clone());
             if flat.iter().all(Option::is_some) {
                 // Landmarken wurden als f64 gespeichert; sie stammen aus einem
