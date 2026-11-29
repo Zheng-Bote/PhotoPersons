@@ -1,0 +1,37 @@
+// Die Schnittstelle zwischen Kern und Ausgabe-Plugins.
+//
+// Ein Plugin bekommt das fertige Dokument als Wert und gibt eine Zeichenkette
+// zurück. Es bekommt keine Handles, keine Ports, keinen Bestand — was nicht im
+// Dokument steht, ist für das Plugin nicht erreichbar.
+package photopersons:formatter@0.1.0;
+
+interface types {
+  /// Ein Foto mit allen Fundstellen; Pfade alphabetisch.
+  record photo {
+    id: u64,
+    paths: list<string>,
+  }
+
+  /// Eine Person mit ihren Fotos.
+  record person {
+    id: u64,
+    name: string,
+    /// Anzahl der Gesichter; kann größer sein als die Summe der Fotos.
+    faces: u32,
+    photos: list<photo>,
+  }
+
+  /// Das Ausgabedokument. `version` beschreibt die Form, unabhängig von der
+  /// ABI-Version im Paketnamen.
+  record document {
+    version: u32,
+    persons: list<person>,
+  }
+}
+
+world formatter {
+  use types.{document};
+
+  /// Formatiert das Dokument. Ein Fehler ist ein Text, den der Nutzer sieht.
+  export format: func(document: document) -> result<string, string>;
+}

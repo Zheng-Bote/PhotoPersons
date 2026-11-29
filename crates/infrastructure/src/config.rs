@@ -31,6 +31,8 @@ pub struct Config {
     pub embedding: Embedding,
     /// Schwellen der Zuordnung zu bekannten Personen.
     pub recognition: Recognition,
+    /// Plugins und ihre Grenzen.
+    pub plugins: Plugins,
 }
 
 impl Config {
@@ -117,6 +119,7 @@ impl Config {
         }
 
         self.validate_recognition(origin)?;
+        self.validate_plugins(origin)?;
 
         // Detektor: Ein Schwellwert außerhalb 0..1 findet entweder alles oder
         // nichts, eine Streuung von null erzeugt NaN-Tensoren — beides fällt
@@ -199,6 +202,36 @@ impl Config {
             return Err(invalid(
                 "recognition.ambiguity_margin",
                 "Der Spielraum muss zwischen 0 und 2 liegen.",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Prüft die Plugin-Angaben.
+    ///
+    /// Ein Plugin ohne Rechenzeit oder ohne Speicher kann nicht laufen; der
+    /// Fehler soll beim Laden der Konfiguration auffallen, nicht erst beim
+    /// ersten Export.
+    fn validate_plugins(&self, origin: &Path) -> Result<(), ConfigError> {
+        let invalid = |field: &'static str, reason: &str| ConfigError::Invalid {
+            path: origin.to_path_buf(),
+            field,
+            reason: reason.to_owned(),
+        };
+
+        if self.plugins.export.trim().is_empty() {
+            return Ok(());
+        }
+        if self.plugins.fuel == 0 {
+            return Err(invalid(
+                "plugins.fuel",
+                "Ein Plugin braucht mehr als null Fuel.",
+            ));
+        }
+        if self.plugins.memory_mb == 0 {
+            return Err(invalid(
+                "plugins.memory_mb",
+                "Ein Plugin braucht mehr als null Megabyte.",
             ));
         }
         Ok(())
@@ -458,6 +491,35 @@ impl Default for Clustering {
             min_points: 3,
             min_cluster_size: 3,
             hdbscan_min_faces: 200,
+        }
+    }
+}
+
+/// Ausgabe-Plugins und ihre Grenzen.
+///
+/// Ein Plugin ist eine lokale `.wasm`-Komponente. Leer heißt: das eingebaute
+/// Verhalten. Es gibt keinen Vorgabepfad und keinen Download — ein Plugin
+/// entsteht nur durch eine Zeile in der Konfiguration.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Plugins {
+    /// Pfad zur Ausgabe-Komponente; leer = eingebautes JSON.
+    pub export: String,
+    /// Rechenzeitgrenze je Aufruf, in Fuel.
+    ///
+    /// Eine Obergrenze gegen Endlosschleifen, keine Laufzeitzusage: Wie viel
+    /// Fuel ein Plugin braucht, hängt von seinem Code ab.
+    pub fuel: u64,
+    /// Speichergrenze des Gasts in Megabyte.
+    pub memory_mb: u64,
+}
+
+impl Default for Plugins {
+    fn default() -> Self {
+        Self {
+            export: String::new(),
+            fuel: 100_000_000,
+            memory_mb: 64,
         }
     }
 }

@@ -12,6 +12,7 @@
 
 use crate::ids::{PersonId, PhotoId};
 use crate::person::PersonName;
+use std::fmt;
 
 /// Ein Foto mit allen Fundstellen.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -74,6 +75,27 @@ impl ExportDocument {
         }
     }
 }
+
+/// Fehler beim Formatieren eines Exports.
+///
+/// Eigener Typ statt [`crate::error::StorageError`]: Ein Formatierer, der nicht
+/// formatieren kann, ist kein Speicherproblem. Die Meldung kommt von dem, der
+/// es besser weiß — dem Plugin oder dem eingebauten Formatter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FormatError {
+    /// Der Formatter konnte nicht formatieren; die Meldung nennt den Grund.
+    Failed(String),
+}
+
+impl fmt::Display for FormatError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Failed(reason) => write!(f, "Die Ausgabe ließ sich nicht erzeugen: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for FormatError {}
 
 #[cfg(test)]
 mod tests {

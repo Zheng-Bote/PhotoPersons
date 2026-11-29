@@ -321,6 +321,31 @@ Im Export stehen **keine** Vektoren, keine Bildbereiche und keine EXIF-Daten.
 Enthalten sind Personennamen und Dateipfade; das ist der Zweck des Befehls und
 zugleich der Grund, ihn nur dorthin zu schreiben, wo er hin soll.
 
+### Ausgabe-Plugins
+
+Das Ausgabeformat lässt sich austauschen, ohne den Kern zu ändern: Ein Plugin ist
+eine `.wasm`-Komponente, die das Dokument bekommt und eine Zeichenkette
+zurückgibt.
+
+```toml
+[plugins]
+export = "/pfad/zu/export-csv.wasm"   # leer = eingebautes JSON
+fuel = 100000000                       # Rechenzeitgrenze je Aufruf
+memory_mb = 64                         # Speicher des Gasts
+```
+
+**Ein Plugin kann nur rechnen.** Kein Dateisystem, kein Netz, keine
+Umgebungsvariablen, kein Zugriff auf den Bestand — es sieht genau das Dokument,
+das es formatieren soll. Zwei Grenzen greifen: Rechenzeit (Fuel) und Speicher;
+ein Plugin, das eine überschreitet, wird abgebrochen, und die Meldung nennt das
+Limit.
+
+Ein Beispiel liegt unter [`plugins/export-csv/`](plugins/README.md): CSV mit
+Kopfzeile. Wie man es baut und wie man ein eigenes schreibt, steht dort.
+
+Die Schnittstelle steht in [`wit/formatter.wit`](wit/formatter.wit) — sie ist die
+Wahrheit über die ABI, nicht die Dokumentation daneben.
+
 ## Modelle
 
 **Ein Modell wird nicht mitgeliefert** — weder im Repository noch im Paket. Es
@@ -371,6 +396,11 @@ hdbscan_min_faces = 200   # darunter läuft dbscan; 0 = kein Rückfall
 threshold = 0.68          # Kosinusabstand, bis zu dem zugeordnet wird
 ambiguity_margin = 0.02   # Mindestabstand zur zweiten Person; 0 = immer entscheiden
 references = "assigned"   # assigned = nur benannte Gesichter; all = auch erkannte
+
+[plugins]
+export = ""               # Pfad zu einer Ausgabe-Komponente; leer = JSON
+fuel = 100000000          # Rechenzeitgrenze je Aufruf
+memory_mb = 64            # Speicher des Gasts
 
 [embedding]
 size = 112

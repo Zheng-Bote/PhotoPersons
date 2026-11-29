@@ -280,3 +280,107 @@ fn exports_are_reproducible() {
         "bytegleich"
     );
 }
+
+/// Pfad zu einer Plugin-Fixture, unabhängig vom Arbeitsverzeichnis.
+fn fixture(name: &str) -> String {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("adapter-plugin")
+        .join("fixtures")
+        .join(name)
+        .display()
+        .to_string()
+}
+
+/// Konfiguration mit einem Ausgabe-Plugin auf eine frische Datenbank.
+fn bestand_mit_plugin(directory: &tempfile::TempDir, plugin: &str) -> String {
+    let database = directory.path().join("bestand.sqlite");
+    let config = directory.path().join("photopersons.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "[database]\npath = \"{}\"\n\n[plugins]\nexport = \"{plugin}\"\n",
+            database.display()
+        ),
+    )
+    .expect("Testkonfiguration schreiben");
+    config.display().to_string()
+}
+
+// plugin-system AC-1: Ein gültiges Plugin aus der Konfiguration liefert die
+// Ausgabe; ohne Eintrag entsteht weiter JSON.
+#[test]
+fn export_with_plugin_writes_csv() {
+    let directory = tempfile::tempdir().expect("Verzeichnis");
+    let config = bestand_mit_plugin(&directory, &fixture("export-csv.wasm"));
+    let target = directory.path().join("bestand.csv");
+
+    let output = run(&[
+        "--config",
+        &config,
+        "export",
+        target.to_str().expect("Pfad"),
+    ]);
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = std::fs::read_to_string(&target).expect("Datei lesbar");
+    assert_eq!(text.trim(), "keine personen benannt");
+
+    // Ohne Plugin-Eintrag bleibt es beim eingebauten JSON.
+    let (_directory, plain) = empty_bestand();
+    let json_target = std::path::Path::new(&plain).with_file_name("plain.json");
+    let output = run(&[
+        "--config",
+        &plain,
+        "export",
+        json_target.to_str().expect("Pfad"),
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let json = std::fs::read_to_string(&json_target).expect("JSON lesbar");
+    assert!(json.contains("\"version\": 1"), "{json}");
+}
+
+// plugin-system AC-4: Meldet das Plugin einen Fehler, endet der Befehl mit
+// dieser Meldung — und die Zieldatei entsteht nicht.
+#[test]
+fn export_with_failing_plugin_writes_nothing() {
+    let directory = tempfile::tempdir().expect("Verzeichnis");
+    let config = bestand_mit_plugin(&directory, &fixture("export-fs.wasm"));
+    let target = directory.path().join("bestand.txt");
+
+    let output = run(&[
+        "--config",
+        &config,
+        "export",
+        target.to_str().expect("Pfad"),
+    ]);
+
+    assert!(!output.status.success());
+    let message = stderr(&output);
+    assert!(
+        message.contains("Dateizugriff verweigert"),
+        "die Meldung des Plugins fehlt: {message}"
+    );
+    assert!(!target.exists(), "die Zieldatei entstand trotz Fehler");
+}
+
+// plugin-system AC-2: Ein fehlendes Plugin wird mit dem Pfad abgelehnt, bevor
+// der Export beginnt.
+#[test]
+fn missing_plugin_names_the_path() {
+    let directory = tempfile::tempdir().expect("Verzeichnis");
+    let config = bestand_mit_plugin(&directory, "/gibt/es/nicht/plugin.wasm");
+    let target = directory.path().join("bestand.json");
+
+    let output = run(&[
+        "--config",
+        &config,
+        "export",
+        target.to_str().expect("Pfad"),
+    ]);
+
+    assert!(!output.status.success());
+    let message = stderr(&output);
+    assert!(message.contains("/gibt/es/nicht/plugin.wasm"), "{message}");
+    assert!(!target.exists());
+}

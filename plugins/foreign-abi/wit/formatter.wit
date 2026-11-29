@@ -1,0 +1,7 @@
+// Absichtlich eine andere Schnittstelle als `photopersons:formatter@0.1.0`:
+// anderer Paketname, andere Funktion. Der Host muss sie ablehnen.
+package photopersons:other@0.1.0;
+
+world formatter {
+  export format: func(text: string) -> string;
+}

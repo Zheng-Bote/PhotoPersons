@@ -1,0 +1,340 @@
+//! Plugin-Host: lädt Ausgabe-Plugins als WASI-Component-Model-Komponenten.
+//!
+//! Ein Plugin ist eine `.wasm`-Datei, die eine Zeichenkette aus einem Dokument
+//! macht. Mehr kann es nicht: Es bekommt das Dokument als Wert, keine Ports,
+//! keinen Bestand. Das ist keine Einschränkung aus Vorsicht, sondern die
+//! Bedingung dafür, dass ein Plugin eine Erweiterung bleibt und nicht ein
+//! zweiter Kern wird (`constitution.md`, Architektur 5).
+//!
+//! **Was der Gast trotzdem kann — und was nicht.** Ein Gast mit `std` importiert
+//! WASI (`wasi:io/poll`), das lässt sich nicht vermeiden. Der Host verlinkt
+//! deshalb eine `WasiCtx` **ohne** vorab geöffnete Verzeichnisse, ohne
+//! Umgebung, ohne Argumente und ohne Socket-Host. Es gibt keinen Weg nach
+//! draußen, auch wenn die Importe existieren.
+//!
+//! **Grenzen.** Speicher über `StoreLimits`, Rechenzeit über Fuel. Ein Plugin,
+//! das beides überschreitet, wird abgebrochen — nicht ignoriert, nicht
+//! weiterlaufen gelassen.
+
+use std::path::{Path, PathBuf};
+
+use photopersons_domain::{
+    ExportDocument, ExportFormatter, ExportPerson, ExportPhoto, FormatError,
+};
+use wasmtime::component::{Component, Linker};
+use wasmtime::{Config as WasmConfig, Engine, Store, StoreLimits, StoreLimitsBuilder};
+use wasmtime_wasi::{ResourceTable, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
+
+// Das WIT ist die Wahrheit über die Schnittstelle; die Bindings entstehen
+// daraus, nicht aus handgeschriebenem Code.
+wasmtime::component::bindgen!({
+    path: "../../wit/formatter.wit",
+    world: "formatter",
+});
+
+use photopersons::formatter::types as wit;
+
+/// Die ABI, die dieser Host spricht.
+pub const ABI: &str = "photopersons:formatter@0.1.0";
+
+/// Vorgabe für die Rechenzeit eines Plugin-Aufrufs.
+///
+/// Eine Obergrenze gegen Endlosschleifen, keine Laufzeitzusage: Wie viel Fuel
+/// ein Plugin braucht, hängt von seinem Code ab.
+pub const DEFAULT_FUEL: u64 = 100_000_000;
+
+/// Vorgabe für den Speicher eines Plugins in Megabyte.
+pub const DEFAULT_MEMORY_MB: u64 = 64;
+
+/// Fuel für die Schnittstellenprüfung beim Laden.
+///
+/// Reichlich bemessen: Die Prüfung soll belegen, dass die Komponente die
+/// richtige Schnittstelle anbietet, nicht dass sie in die Grenzen des
+/// Betreibers passt.
+const PROBE_FUEL: u64 = 10_000_000_000;
+
+/// Fehler beim Laden oder Ausführen eines Plugins.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PluginError {
+    /// Die Datei ließ sich nicht lesen.
+    Unreadable {
+        /// Der Pfad, wie er in der Konfiguration stand.
+        path: PathBuf,
+        /// Was das Betriebssystem gesagt hat.
+        reason: String,
+    },
+    /// Die Datei ist keine WebAssembly-Komponente.
+    ///
+    /// Ein einfaches Wasm-Modul ist keine Komponente; es hat keine typisierten
+    /// Importe und Exporte.
+    NotAComponent {
+        /// Der Pfad.
+        path: PathBuf,
+        /// Was der Übersetzer gesagt hat.
+        reason: String,
+    },
+    /// Die Komponente spricht eine andere Schnittstelle als erwartet.
+    ForeignInterface {
+        /// Der Pfad.
+        path: PathBuf,
+        /// Was der Übersetzer gesagt hat.
+        reason: String,
+    },
+}
+
+impl std::fmt::Display for PluginError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unreadable { path, reason } => write!(
+                f,
+                "Das Plugin {} ließ sich nicht lesen: {reason}",
+                path.display()
+            ),
+            Self::NotAComponent { path, reason } => write!(
+                f,
+                "{} ist keine WebAssembly-Komponente: {reason}",
+                path.display()
+            ),
+            Self::ForeignInterface { path, reason } => write!(
+                f,
+                "{} spricht nicht die Schnittstelle {ABI}: {reason}",
+                path.display()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for PluginError {}
+
+/// Zustand eines Plugin-Aufrufs: WASI ohne Rechte und die Speichergrenze.
+struct State {
+    wasi: WasiCtx,
+    table: ResourceTable,
+    limits: StoreLimits,
+}
+
+impl WasiView for State {
+    fn ctx(&mut self) -> WasiCtxView<'_> {
+        WasiCtxView {
+            ctx: &mut self.wasi,
+            table: &mut self.table,
+        }
+    }
+}
+
+/// Ein geladenes Ausgabe-Plugin.
+///
+/// Das Laden und Übersetzen der Komponente passiert einmal; jeder Aufruf
+/// bekommt einen frischen `Store`, damit ein Plugin keine Zustände zwischen
+/// zwei Ausgaben mitschleppt.
+pub struct WasmFormatter {
+    engine: Engine,
+    component: Component,
+    path: PathBuf,
+    fuel: u64,
+    memory_bytes: usize,
+}
+
+impl std::fmt::Debug for WasmFormatter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WasmFormatter")
+            .field("path", &self.path)
+            .field("fuel", &self.fuel)
+            .field("memory_bytes", &self.memory_bytes)
+            .finish_non_exhaustive()
+    }
+}
+
+fn engine() -> Result<Engine, String> {
+    let mut config = WasmConfig::new();
+    // Fuel ist die Rechenzeitgrenze; ohne diese Zeile schlägt `set_fuel` fehl.
+    config.consume_fuel(true);
+    Engine::new(&config).map_err(|error| error.to_string())
+}
+
+impl WasmFormatter {
+    /// Lädt eine Komponente aus einer Datei.
+    ///
+    /// # Errors
+    ///
+    /// Liefert [`PluginError::Unreadable`], wenn die Datei fehlt oder nicht
+    /// lesbar ist, [`PluginError::NotAComponent`], wenn sie kein
+    /// Component-Model-Binary ist, und [`PluginError::ForeignInterface`], wenn
+    /// sie die erwartete Schnittstelle nicht anbietet.
+    pub fn load(path: impl AsRef<Path>) -> Result<Self, PluginError> {
+        Self::with_limits(path, DEFAULT_FUEL, DEFAULT_MEMORY_MB)
+    }
+
+    /// Lädt eine Komponente mit eigenen Grenzen.
+    ///
+    /// # Errors
+    ///
+    /// Wie [`Self::load`].
+    pub fn with_limits(
+        path: impl AsRef<Path>,
+        fuel: u64,
+        memory_mb: u64,
+    ) -> Result<Self, PluginError> {
+        let path = path.as_ref().to_path_buf();
+        let engine = engine().map_err(|reason| PluginError::NotAComponent {
+            path: path.clone(),
+            reason,
+        })?;
+
+        let bytes = std::fs::read(&path).map_err(|error| PluginError::Unreadable {
+            path: path.clone(),
+            reason: error.to_string(),
+        })?;
+
+        let component =
+            Component::new(&engine, &bytes).map_err(|error| PluginError::NotAComponent {
+                path: path.clone(),
+                reason: first_line(&error.to_string()),
+            })?;
+
+        // Die Schnittstelle prüfen, bevor sie gebraucht wird: Ein Fehler beim
+        // Laden nennt den Pfad, ein Fehler beim ersten Export wäre später und
+        // schwerer zuzuordnen.
+        let probe = Self {
+            engine: engine.clone(),
+            component: component.clone(),
+            path: path.clone(),
+            fuel,
+            memory_bytes: usize::try_from(memory_mb.saturating_mul(1024 * 1024))
+                .unwrap_or(usize::MAX),
+        };
+        // Die Prüfung läuft mit eigenen, großzügigen Grenzen: Sie soll die
+        // Schnittstelle belegen, nicht die Grenzen des Betreibers vorwegnehmen.
+        // Mit den Betriebsgrenzen wäre ein kleines Fuel-Limit schon beim Laden
+        // ein Fehler — und würde als „fremde Schnittstelle" gemeldet, was
+        // falsch wäre.
+        probe
+            .instantiate_with(PROBE_FUEL, usize::MAX)
+            .map_err(|reason| PluginError::ForeignInterface {
+                path: path.clone(),
+                reason,
+            })?;
+
+        Ok(Self {
+            engine,
+            component,
+            path,
+            fuel,
+            memory_bytes: usize::try_from(memory_mb.saturating_mul(1024 * 1024))
+                .unwrap_or(usize::MAX),
+        })
+    }
+
+    /// Der Pfad, aus dem das Plugin geladen wurde.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Baut einen Store und eine Instanz mit den übergebenen Grenzen.
+    fn instantiate_with(
+        &self,
+        fuel: u64,
+        memory_bytes: usize,
+    ) -> Result<(Store<State>, Formatter), String> {
+        let limits = StoreLimitsBuilder::new().memory_size(memory_bytes).build();
+        let mut store = Store::new(
+            &self.engine,
+            State {
+                // Leer: keine Verzeichnisse, keine Umgebung, keine Argumente.
+                wasi: WasiCtxBuilder::new().build(),
+                table: ResourceTable::new(),
+                limits,
+            },
+        );
+        store.limiter(|state| &mut state.limits);
+        store.set_fuel(fuel).map_err(|error| error.to_string())?;
+
+        let mut linker = Linker::<State>::new(&self.engine);
+        wasmtime_wasi::p2::add_to_linker_sync(&mut linker).map_err(|error| error.to_string())?;
+
+        let instance = Formatter::instantiate(&mut store, &self.component, &linker)
+            .map_err(|error| first_line(&error.to_string()))?;
+        Ok((store, instance))
+    }
+}
+
+impl WasmFormatter {
+    /// Ordnet eine Fehlermeldung ein: Limit, Sandbox oder gewöhnlicher Fehler.
+    ///
+    /// Ein Limitabbruch ist kein gewöhnlicher Fehler — der Nutzer soll wissen,
+    /// welches Limit gegriffen hat, sonst sucht er den Fehler im Plugin.
+    fn classify(&self, reason: &str) -> FormatError {
+        let lower = reason.to_lowercase();
+        if lower.contains("fuel") {
+            FormatError::Failed(format!(
+                "{} hat das Fuel-Limit von {} überschritten",
+                self.path.display(),
+                self.fuel
+            ))
+        } else if lower.contains("memory") {
+            FormatError::Failed(format!(
+                "{} hat das Speicherlimit von {} Bytes überschritten",
+                self.path.display(),
+                self.memory_bytes
+            ))
+        } else {
+            FormatError::Failed(format!(
+                "{} ist beim Formatieren gescheitert: {reason}",
+                self.path.display()
+            ))
+        }
+    }
+}
+
+impl ExportFormatter for WasmFormatter {
+    fn format(&self, document: &ExportDocument) -> Result<String, FormatError> {
+        // Die Instanziierung kann selbst an den Grenzen scheitern — ein
+        // Speicherlimit unter der Mindestgröße des Moduls fällt hier auf, nicht
+        // beim Aufruf. Beide Wege laufen deshalb durch dieselbe Einordnung.
+        let (mut store, instance) = match self.instantiate_with(self.fuel, self.memory_bytes) {
+            Ok(pair) => pair,
+            Err(reason) => return Err(self.classify(&reason)),
+        };
+
+        let wit_document = to_wit(document);
+
+        match instance.call_format(&mut store, &wit_document) {
+            Ok(Ok(text)) => Ok(text),
+            Ok(Err(message)) => Err(FormatError::Failed(message)),
+            Err(trap) => Err(self.classify(&trap.to_string())),
+        }
+    }
+}
+
+/// Übersetzt das Dokument in die WIT-Form.
+fn to_wit(document: &ExportDocument) -> wit::Document {
+    wit::Document {
+        version: document.version,
+        persons: document.persons.iter().map(person_to_wit).collect(),
+    }
+}
+
+fn person_to_wit(person: &ExportPerson) -> wit::Person {
+    wit::Person {
+        id: person.id.get(),
+        name: person.name.as_str().to_owned(),
+        faces: u32::try_from(person.faces).unwrap_or(u32::MAX),
+        photos: person.photos.iter().map(photo_to_wit).collect(),
+    }
+}
+
+fn photo_to_wit(photo: &ExportPhoto) -> wit::Photo {
+    wit::Photo {
+        id: photo.id.get(),
+        paths: photo.paths.clone(),
+    }
+}
+
+/// Die erste Zeile einer mehrzeiligen Meldung.
+///
+/// Wasmtime hängt an Fehler gern Kontextzeilen; für eine Meldung an den Nutzer
+/// ist die erste Zeile die Aussage.
+fn first_line(message: &str) -> String {
+    message.lines().next().unwrap_or(message).to_owned()
+}

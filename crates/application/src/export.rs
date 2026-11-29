@@ -7,13 +7,15 @@
 //! Damit ist der Dienst ohne Dateisystem prüfbar — und die Determinismus-Zusage
 //! (`AC-3`) lässt sich als Textvergleich prüfen, ohne ein Verzeichnis anzulegen.
 
-use photopersons_domain::{ExportDocument, ExportStore, StorageError};
+use photopersons_domain::{ExportDocument, ExportFormatter, ExportStore, StorageError};
 
 /// Fehler beim Ausgeben.
 #[derive(Debug)]
 pub enum ExportError {
     /// Der Bestand war nicht erreichbar.
     Storage(StorageError),
+    /// Der Formatter — eingebaut oder Plugin — konnte nicht formatieren.
+    Format(String),
     /// Das Dokument ließ sich nicht als JSON schreiben.
     ///
     /// Sollte nicht vorkommen: Das Dokument besteht aus Zahlen, Zeichenketten
@@ -26,6 +28,7 @@ impl std::fmt::Display for ExportError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Storage(error) => write!(f, "{error}"),
+            Self::Format(reason) => write!(f, "{reason}"),
             Self::Serialization(reason) => {
                 write!(f, "Die Ausgabe ließ sich nicht schreiben: {reason}")
             }
@@ -44,6 +47,7 @@ impl From<StorageError> for ExportError {
 /// Erzeugt das Ausgabedokument.
 pub struct ExportService<'a> {
     store: &'a dyn ExportStore,
+    formatter: Option<&'a dyn ExportFormatter>,
 }
 
 impl std::fmt::Debug for ExportService<'_> {
@@ -56,7 +60,20 @@ impl<'a> ExportService<'a> {
     /// Verdrahtet den Dienst mit dem Bestand.
     #[must_use]
     pub const fn new(store: &'a dyn ExportStore) -> Self {
-        Self { store }
+        Self {
+            store,
+            formatter: None,
+        }
+    }
+
+    /// Lässt die Ausgabe von einem Formatter erzeugen — etwa einem Plugin.
+    ///
+    /// Ohne Formatter entsteht JSON. Beides ist derselbe Port; der Unterschied
+    /// ist nur, welche Implementierung läuft.
+    #[must_use]
+    pub const fn with_formatter(mut self, formatter: &'a dyn ExportFormatter) -> Self {
+        self.formatter = Some(formatter);
+        self
     }
 
     /// Baut das Dokument.
@@ -94,6 +111,13 @@ impl<'a> ExportService<'a> {
     /// und [`ExportError::Serialization`], wenn das Schreiben scheitert.
     pub fn run(&self) -> Result<String, ExportError> {
         let document = self.document()?;
+
+        if let Some(formatter) = self.formatter {
+            return formatter
+                .format(&document)
+                .map_err(|error| ExportError::Format(error.to_string()));
+        }
+
         let mut text = serde_json::to_string_pretty(&document)
             .map_err(|error| ExportError::Serialization(error.to_string()))?;
         text.push('\n');

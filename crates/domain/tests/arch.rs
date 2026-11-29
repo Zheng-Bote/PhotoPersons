@@ -9,6 +9,7 @@ use std::process::Command;
 /// hängen, auch nicht mittelbar.
 const INFRASTRUCTURE_CRATES: &[&str] = &[
     "photopersons-adapter-persistence",
+    "photopersons-adapter-plugin",
     "photopersons-adapter-sqlite",
     "photopersons-adapter-scan",
     "photopersons-adapter-vision",

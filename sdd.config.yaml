@@ -39,6 +39,7 @@ thresholds:
     - "crates/application/**"
     - "crates/infrastructure/**"
     - "crates/adapter-persistence/**"
+    - "crates/adapter-plugin/**"
     - "crates/adapter-sqlite/**"
     - "crates/adapter-scan/**"
     - "crates/adapter-vision/**"
