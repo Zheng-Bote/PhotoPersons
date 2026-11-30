@@ -4,10 +4,10 @@ status: draft
 archive-after:
 touches:
   - wit/clusterer.wit
-  - crates/domain/src/**
-  - crates/application/src/**
+  - crates/domain/**
+  - crates/application/**
   - crates/adapter-plugin/**
-  - crates/infrastructure/src/**
+  - crates/infrastructure/**
   - crates/cli/**
   - plugins/**
   - docs/prd/**
