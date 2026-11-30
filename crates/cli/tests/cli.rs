@@ -385,10 +385,14 @@ fn missing_plugin_names_the_path() {
     assert!(!target.exists());
 }
 
-// plugin-system AC-1: Die Hilfe zu `export` behauptet nicht mehr, die Ausgabe
-// sei immer JSON — seit den Plugins kommt das Format aus der Konfiguration.
-// release-zero-one-two AC-3: derselbe Test belegt, dass das ausgelieferte
-// Binary den korrigierten Text trägt — der Grund für dieses Release.
+// release-zero-one-two AC-3: Die Hilfe zu `export` behauptet nicht mehr, die
+// Ausgabe sei immer JSON — und das ausgelieferte Binary trägt diesen Text.
+//
+// Vorher stand hier `plugin-system AC-1`. Das war falsch: AC-1 des
+// Plugin-Systems verlangt, dass eine gültige Komponente geladen wird und ohne
+// Konfiguration JSON entsteht. Dafür stehen die Tests in `adapter-plugin`
+// (`host.rs`) und weiter oben in dieser Datei. Ein Hilfetext-Test belegt das
+// nicht; die Kennung war der Versuch, einen Test ohne Kriterium unterzubringen.
 #[test]
 fn export_help_does_not_promise_json_only() {
     let output = run(&["export", "--help"]);

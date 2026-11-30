@@ -123,14 +123,28 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
         run: |
+          # Die Notes stehen im Repo, wenn es sie gibt: handgeschrieben und
+          # gegen den veroeffentlichten Text geprueft, statt einer Commit-Liste.
+          # Fehlt die Datei, bleibt die automatische Liste als Rueckfall — ein
+          # Release soll nicht daran scheitern, dass die Notiz noch fehlt.
+          notes=(--generate-notes)
+          notes_file="docs/notes/release-${TAG#v}.md"
+          if [ -f "$notes_file" ]; then
+            notes=(--notes-file "$notes_file")
+          fi
+
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             # Vor 1.0 ist jedes Release eine Vorabversion: gemessene Qualität
             # fehlt, und ein reguläres Release würde das verschweigen.
             major="${TAG#v}"; major="${major%%.*}"
             if [ "$major" = "0" ]; then
-              gh release create "$TAG" --title "$TAG" --generate-notes --prerelease
+              gh release create "$TAG" --title "$TAG" "${notes[@]}" --prerelease
             else
-              gh release create "$TAG" --title "$TAG" --generate-notes
+              gh release create "$TAG" --title "$TAG" "${notes[@]}"
             fi
+          elif [ -f "$notes_file" ]; then
+            # Ein Release kann von Hand angelegt worden sein — dann gewinnt die
+            # Notiz aus dem Repo, nicht der Text, der beim Anlegen entstand.
+            gh release edit "$TAG" --notes-file "$notes_file"
           fi
           gh release upload "$TAG" dist/* SHA256SUMS --clobber

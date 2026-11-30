@@ -413,3 +413,55 @@ fn release_workflow_runs_on_tag_and_publishes() {
         "ohne Historie kann --generate-notes keine Notes bauen"
     );
 }
+
+// Die Release-Notes stehen im Repo (`docs/notes/release-<version>.md`) und
+// werden beim Tag aus der Datei genommen, nicht aus der Commit-Liste. Ohne
+// diesen Test fällt es erst beim naechsten Tag auf — und dann ist der Text
+// schon veroeffentlicht.
+//
+// Geprüft wird wieder die Datei als Text, aus demselben Grund wie oben: Ein
+// YAML-Parser waere eine Abhängigkeit für eine Handvoll Zeilen.
+#[test]
+fn release_workflow_prefers_the_notes_in_the_repository() {
+    let path = workspace_root().join(".github/workflows/release.yml");
+    let workflow = std::fs::read_to_string(&path).expect("release.yml lesbar");
+
+    assert!(
+        workflow.contains("docs/notes/release-"),
+        "der Workflow sucht die Notiz nicht im Repo"
+    );
+    assert!(
+        workflow.contains("--notes-file"),
+        "der Workflow nimmt keine Notizdatei"
+    );
+    // Der Rückfall bleibt: Fehlt die Datei, entsteht die automatische Liste.
+    // Ein Release darf nicht daran scheitern, dass die Notiz noch fehlt.
+    assert!(
+        workflow.contains("--generate-notes"),
+        "ohne Rückfall scheitert ein Tag, dessen Notiz noch fehlt"
+    );
+
+    // Zu jedem Release im Repo gehoert eine nicht-leere Notizdatei mit
+    // Versionsnummer im Namen. Die Pruefung zählt die Dateien auf, statt
+    // Versionen aufzuzählen: Dann gilt sie auch für v0.1.3.
+    let directory = workspace_root().join("docs/notes");
+    let mut found = 0;
+    for entry in std::fs::read_dir(&directory).expect("docs/notes lesbar") {
+        let entry = entry.expect("Eintrag");
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some(version) = name
+            .strip_prefix("release-v")
+            .and_then(|rest| rest.strip_suffix(".md"))
+        else {
+            continue;
+        };
+        let body = std::fs::read_to_string(entry.path()).expect("Notiz lesbar");
+        assert!(!body.trim().is_empty(), "Notiz für {version} ist leer");
+        assert!(
+            body.contains(version),
+            "Notiz für {version} nennt ihre Version nicht"
+        );
+        found += 1;
+    }
+    assert!(found >= 3, "zu wenige Notizdateien im Repo: {found}");
+}
