@@ -3,6 +3,14 @@
 data/
 Examples/
 
+# Die Standard-Datenbank entsteht im Arbeitsverzeichnis (Default: photopersons.db)
+# und enthält Embeddings — biometrische Daten (Security 2). Nur der Wurzelpfad:
+# andere Datenbanken bleiben sichtbar. -wal, -shm und -journal sind SQLite-Nebendateien.
+/photopersons.db
+/photopersons.db-wal
+/photopersons.db-shm
+/photopersons.db-journal
+
 # Build-Ausgaben
 /target/
 /dist/
