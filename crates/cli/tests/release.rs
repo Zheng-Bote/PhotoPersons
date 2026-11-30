@@ -3,6 +3,10 @@
 //! Sie vergleichen gegen die Version aus dem Build (`CARGO_PKG_VERSION`) und
 //! gegen `Cargo.toml`, nicht gegen ein Literal. Ein hingeschriebenes "0.1.1"
 //! wäre beim nächsten Sprung falsch und würde die Prüfung wertlos machen.
+//!
+//! Weil kein Test eine Versionsnummer nennt, deckt er jeden Sprung ab. Deshalb
+//! tragen die Tests die Kennungen beider Releases (`release-zero-one-one` und
+//! `release-zero-one-two`) statt dupliziert zu werden.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -43,6 +47,7 @@ fn workspace_version() -> String {
 
 // release-zero-one-one AC-1: Das gebaute Binary meldet die Version aus dem
 // Workspace-Paket.
+// release-zero-one-two AC-1: derselbe version-agnostische Test deckt 0.1.2.
 #[test]
 fn binary_reports_workspace_version() {
     let output = Command::new(env!("CARGO_BIN_EXE_photopersons"))
@@ -65,6 +70,7 @@ fn binary_reports_workspace_version() {
 
 // release-zero-one-one AC-2: Der Paketbau übernimmt die Version in die
 // Dateinamen, und die Prüfsummendatei passt dazu.
+// release-zero-one-two AC-2: derselbe version-agnostische Test deckt 0.1.2.
 #[test]
 fn package_names_carry_the_version() {
     let directory = tempfile::tempdir().expect("Verzeichnis");
@@ -119,6 +125,8 @@ fn package_names_carry_the_version() {
 
 // release-zero-one-one AC-3: Die README nennt Dateinamen, die zur Version aus
 // dem Workspace passen — sonst zeigt sie im Release auf 404.
+// release-zero-one-two AC-1: dasselbe für 0.1.2 — README und Build müssen
+// dieselbe Version nennen.
 #[test]
 fn readme_names_match_the_version() {
     let readme = std::fs::read_to_string(workspace_root().join("README.md")).expect("README");
@@ -137,6 +145,7 @@ fn readme_names_match_the_version() {
 
 // release-zero-one-one AC-4: Die Architekturdokumentation nennt den Stand, den
 // sie beschreibt.
+// release-zero-one-two AC-1: dasselbe für 0.1.2.
 #[test]
 fn architecture_names_the_release() {
     let text = std::fs::read_to_string(workspace_root().join("docs/arc42.md")).expect("arc42");

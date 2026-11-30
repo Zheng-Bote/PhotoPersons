@@ -1,6 +1,6 @@
 ---
 status: active
-release: 0.1.1
+release: 0.1.2
 ---
 <!--
 Gliederung: arc42-Template 9.1, © Dr. Peter Hruschka, Dr. Gernot Starke und Mitwirkende, https://arc42.org
@@ -13,7 +13,7 @@ Geändert: deutsche Übersetzung der Gliederung, Hilfetexte gekürzt (SDD Studio
 Gliederung nach dem [arc42](https://arc42.org)-Template 9.1 (© Dr. Peter Hruschka,
 Dr. Gernot Starke und Mitwirkende), lizenziert unter
 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/); deutsche Fassung der
-Gliederung. Stand **0.1.1** (2026-11-29). Nachgeführt je Release, nicht als Feature
+Gliederung. Stand **0.1.2** (2026-11-30). Nachgeführt je Release, nicht als Feature
 geplant (`docs/notes/roadmap.md`).
 
 Ranghöchstes Artefakt bleibt `constitution.md`. Wo diese Dokumentation ihr
