@@ -170,17 +170,21 @@ Adapter — der einzige Ort, an dem die Außenwelt bekannt ist (Architektur 8).
 
 | Crate | Verantwortung | Zeilen (mit Tests) |
 |---|---|---|
-| `domain` | Kennungen, Wertobjekte, Ports, reine Verfahren | 3.482 |
-| `application` | scan, detect, embed, cluster, person, recognize, export | 3.338 |
+| `domain` | Kennungen, Wertobjekte, Ports, reine Verfahren | 3.707 |
+| `application` | scan, detect, embed, cluster, person, recognize, export | 3.529 |
 | `adapter-vision` | ONNX Runtime, RetinaFace, ArcFace, Ausrichtung, Dekodierung | 2.904 |
-| `cli` | Argumentabbildung und Ausgabe | 2.747 |
+| `cli` | Argumentabbildung und Ausgabe | 2.880 |
 | `adapter-sqlite` | Schema, Migration, alle Speicher-Ports | 2.223 |
-| `infrastructure` | TOML-Konfiguration, Validierung, `tracing` | 1.306 |
-| `adapter-plugin` | Plugin-Host: lädt Ausgabe-Komponenten unter Wasmtime | 609 |
+| `infrastructure` | TOML-Konfiguration, Validierung, `tracing` | 1.363 |
+| `adapter-plugin` | Plugin-Host: lädt Komponenten beider Kategorien unter Wasmtime | 1.005 |
 | `adapter-persistence` | In-Memory-Implementierung für Tests und Meldung | 375 |
 | `adapter-scan` | Dateisystem als Bildquelle | 266 |
 
-Zusammen 17.250 Zeilen in 60 Dateien (`git ls-files 'crates/*.rs' | xargs cat | wc -l`).
+Zusammen 18.252 Zeilen in 58 Dateien (`git ls-files -co --exclude-standard 'crates/*.rs' | xargs cat | wc -l`).
+
+Die Zahlen sind der Stand mit der zweiten Plugin-Kategorie; vorher waren es 17.250
+Zeilen. Gezählt werden alle Rust-Dateien unter `crates/`, auch die noch nicht
+eingecheckte `crates/adapter-plugin/tests/clustering.rs` — deshalb `-co`.
 
 **Module im Kern**
 
@@ -193,14 +197,17 @@ Zusammen 17.250 Zeilen in 60 Dateien (`git ls-files 'crates/*.rs' | xargs cat | 
 | `person` | `PersonName` (exakter Vergleich), `StoredPerson` |
 | `recognition` | `recognize`, `Outcome`, `RecognitionSettings`, `ReferenceScope` |
 | `export` | `ExportDocument` und die zugesagte Sortierung |
-| `ports` | elf Traits, jeweils mit Fehlervertrag |
+| `ports` | dreizehn Traits, jeweils mit Fehlervertrag |
 
-**Die zwölf Ports:** `PhotoRepository`, `PhotoSource`, `ImageLoader`, `FaceDetector`,
-`FaceEmbedder`, `FaceStore`, `EmbeddingStore`, `ClusterStore`, `PersonStore`,
+**Die dreizehn Ports:** `PhotoRepository`, `PhotoSource`, `ImageLoader`, `FaceDetector`,
+`FaceEmbedder`, `FaceStore`, `EmbeddingStore`, `ClusterStore`, `Clusterer`, `PersonStore`,
 `RecognitionStore`, `ExportStore`, `ExportFormatter`.
 
-`ExportFormatter` hat zwei Implementierungen: das eingebaute JSON und ein
-Ausgabe-Plugin. Beide sind gleichrangig; die Konfiguration entscheidet, welche läuft.
+Zwei Ports haben je zwei Implementierungen: `ExportFormatter` (eingebautes JSON oder
+Ausgabe-Plugin) und `Clusterer` (die freien Funktionen `dbscan`/`hdbscan` im Kern oder
+ein Gruppierungs-Plugin). Beide Paare sind gleichrangig; die Konfiguration entscheidet,
+welche läuft. Der Port für die Gruppierung entstand erst mit der zweiten
+Plugin-Kategorie — vorher rief der Anwendungsfall die Funktionen direkt auf.
 
 # Laufzeitsicht {#section-runtime-view}
 
@@ -300,16 +307,31 @@ Kennungen im Log. EXIF ist aus.
 | CLI | echter Prozess: Exit-Code, stdout, stderr |
 | Qualität | Clippy, Formatierung, Lizenzen, Release-Bau, NOTICE |
 
-**Plugins.** Ein Ausgabe-Plugin ist eine WASI-Component-Model-Komponente unter
-Wasmtime (`crates/adapter-plugin`). Die Schnittstelle steht in `wit/formatter.wit`;
-der Gast bekommt das Dokument als Wert und gibt eine Zeichenkette zurück. Er erhält
-eine `WasiCtx` ohne Verzeichnisse, Umgebung, Argumente und ohne Socket-Host, dazu
-Grenzen für Speicher (`StoreLimits`) und Rechenzeit (Fuel).
+**Plugins.** Eine Plugin-Kategorie ist eine WASI-Component-Model-Komponente unter
+Wasmtime (`crates/adapter-plugin`). Zwei Kategorien sind belegt, jede mit eigener
+ABI: Ausgabe (`wit/formatter.wit`, `photopersons:formatter@0.1.0`) und Gruppierung
+(`wit/clusterer.wit`, `photopersons:clusterer@0.1.0`). Beide Gäste bekommen ihre
+Eingabe als Wert und geben einen Wert zurück; beide erhalten eine `WasiCtx` ohne
+Verzeichnisse, Umgebung, Argumente und ohne Socket-Host, dazu Grenzen für Speicher
+(`StoreLimits`) und Rechenzeit (Fuel).
+
+**Zwei Kategorien, zwei Schnittstellen.** Die ABI-Versionen sind getrennt, damit sich
+eine Kategorie weiterentwickeln kann, ohne die andere zu brechen. Beim Laden prüft der
+Host, welche Schnittstelle die Komponente anbietet, und nennt in der Meldung die
+erwartete — nicht die der anderen Kategorie.
+
+**Was ein Gast sieht.** Ein Ausgabe-Plugin bekommt das Dokument (Namen, Pfade). Ein
+Gruppierungs-Plugin bekommt die Embeddings — biometrische Daten. Beides bleibt im
+Prozess, und ohne Konfigurationseintrag sieht kein Gast etwas: Dann rechnet der Kern.
 
 Der Import von `wasi:io/poll` ist unvermeidlich, solange der Gast `std` benutzt —
 die Fähigkeit dahinter ist trotzdem nicht vorhanden. Geprüft wird das an einem Gast,
 der eine Datei schreiben will: Er scheitert, und der Test prüft, dass die Datei
 nicht entsteht.
+
+**Grenzen vor dem Aufruf.** Für die Gruppierung schätzt der Host den Speicherbedarf
+aus Anzahl und Dimension der Vektoren und lehnt ab, wenn er die Grenze überschreitet —
+der Nutzer liest dann Bestand, Bedarf und Limit statt eines Abbruchs im Gast.
 
 **Rückfall mit Ansage.** Wo das Programm eine Vorgabe verwirft (HDBSCAN → DBSCAN unter
 200 Gesichtern), steht das in der Ausgabe und im Log.

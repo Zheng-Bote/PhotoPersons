@@ -24,6 +24,7 @@
 use std::collections::VecDeque;
 
 use crate::embedding::Embedding;
+use crate::ids::FaceId;
 
 /// Das Verfahren der Gruppierung.
 ///
@@ -119,11 +120,108 @@ pub struct Labels {
     assignments: Vec<Option<usize>>,
 }
 
+/// Fehler eines austauschbaren Gruppierungsverfahrens.
+///
+/// Zwei Varianten, weil der Unterschied für den Aufrufer zählt: `Invalid` heißt,
+/// das Verfahren hat geantwortet und die Antwort taugt nicht; `Failed` heißt, es
+/// hat nicht geantwortet (Datei fehlt, Limit gerissen, Gast abgebrochen).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClusteringError {
+    /// Die Anfrage oder die Antwort ist unbrauchbar.
+    Invalid(String),
+    /// Das Verfahren konnte nicht laufen.
+    Failed(String),
+}
+
+impl std::fmt::Display for ClusteringError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Invalid(reason) => write!(f, "ungültige gruppierung: {reason}"),
+            Self::Failed(reason) => write!(f, "gruppierung fehlgeschlagen: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for ClusteringError {}
+
 impl Labels {
     /// Legt ein Ergebnis an.
     #[must_use]
     pub fn new(assignments: Vec<Option<usize>>) -> Self {
         Self { assignments }
+    }
+
+    /// Baut ein Ergebnis aus der Antwort eines austauschbaren Verfahrens.
+    ///
+    /// Die Punkte stehen in der Reihenfolge, in der sie übergeben wurden; die
+    /// Antwort trägt Kennungen und darf umsortiert sein. Zugeordnet wird über die
+    /// Kennung, nicht über die Position.
+    ///
+    /// Geprüft wird, statt repariert zu werden — eine Antwort, die ein Gesicht
+    /// vergisst oder erfindet, würde sonst stille, aber falsche Gruppen ergeben:
+    ///
+    /// - ein Gesicht, das nicht übergeben wurde, ist ein Fehler,
+    /// - ein Gesicht, das zweimal genannt wird, ist ein Fehler,
+    /// - ein Gesicht ohne Zuordnung in der Antwort ist ein Fehler,
+    /// - Gruppen, die nicht lückenlos ab 0 nummeriert sind, sind ein Fehler.
+    ///
+    /// # Errors
+    ///
+    /// Liefert [`ClusteringError::Invalid`] mit der betroffenen Kennung.
+    pub fn from_answers(
+        points: &[FaceId],
+        answers: &[(FaceId, Option<u32>)],
+    ) -> Result<Self, ClusteringError> {
+        let mut by_face: std::collections::HashMap<FaceId, Option<u32>> =
+            std::collections::HashMap::with_capacity(answers.len());
+
+        for (face, group) in answers {
+            if !points.contains(face) {
+                return Err(ClusteringError::Invalid(format!(
+                    "das verfahren nennt ein unbekanntes gesicht: {face}"
+                )));
+            }
+            if by_face.insert(*face, *group).is_some() {
+                return Err(ClusteringError::Invalid(format!(
+                    "das verfahren nennt gesicht {face} zweimal"
+                )));
+            }
+        }
+
+        let mut assignments = Vec::with_capacity(points.len());
+        for face in points {
+            let Some(group) = by_face.get(face) else {
+                return Err(ClusteringError::Invalid(format!(
+                    "das verfahren nennt gesicht {face} nicht"
+                )));
+            };
+            assignments.push(
+                group
+                    .map(|group| {
+                        usize::try_from(group).map_err(|_| {
+                            ClusteringError::Invalid(format!(
+                                "die gruppennummer {group} ist zu groß für diesen rechner"
+                            ))
+                        })
+                    })
+                    .transpose()?,
+            );
+        }
+
+        // Lücken würden gespeicherte Gruppen stillschweigend umnummerieren:
+        // Aus 0, 2 würde 0, 1, und niemand merkte, dass eine Gruppe fehlt.
+        let mut used: Vec<u32> = answers.iter().filter_map(|(_, group)| *group).collect();
+        used.sort_unstable();
+        used.dedup();
+        for (expected, found) in used.iter().enumerate() {
+            if u32::try_from(expected).ok() != Some(*found) {
+                return Err(ClusteringError::Invalid(format!(
+                    "die gruppen sind nicht lückenlos nummeriert: erwartet {expected}, gefunden {found}"
+                )));
+            }
+        }
+
+        Ok(Self { assignments })
     }
 
     /// Alle Punkte ohne Gruppe.
@@ -940,5 +1038,75 @@ mod tests {
 
         let labels = hdbscan(0, ClusterSettings::default(), |_, _| 0.0).expect("HDBSCAN");
         assert_eq!(labels.group_count(), 0);
+    }
+
+    // clustering-plugin AC-2: Die Antwort eines Verfahrens wird über die
+    // Kennung zugeordnet, nicht über die Position. Ein Plugin darf umsortieren.
+    #[test]
+    fn answers_are_matched_by_id_not_position() {
+        let points = [FaceId::new(11), FaceId::new(12), FaceId::new(13)];
+        let answers = [
+            (FaceId::new(13), Some(0)),
+            (FaceId::new(11), Some(0)),
+            (FaceId::new(12), None),
+        ];
+
+        let labels = Labels::from_answers(&points, &answers).expect("Antwort");
+
+        assert_eq!(labels.group_of(0), Some(0), "Gesicht 11 gehört in Gruppe 0");
+        assert_eq!(labels.group_of(1), None, "Gesicht 12 ist Rauschen");
+        assert_eq!(labels.group_of(2), Some(0), "Gesicht 13 gehört in Gruppe 0");
+        assert_eq!(labels.group_count(), 1);
+    }
+
+    // clustering-plugin AC-1: Ein Gesicht, das nicht übergeben wurde, ist ein
+    // Fehler — nicht eine zusätzliche Gruppe.
+    #[test]
+    fn unknown_face_is_rejected() {
+        let points = [FaceId::new(1)];
+        let answers = [(FaceId::new(1), Some(0)), (FaceId::new(99), Some(0))];
+
+        let error = Labels::from_answers(&points, &answers).expect_err("unbekanntes Gesicht");
+        assert!(error.to_string().contains("99"), "{error}");
+    }
+
+    // clustering-plugin AC-1: Ein zweimal genanntes Gesicht ist ein Fehler —
+    // die zweite Nennung könnte eine andere Gruppe behaupten.
+    #[test]
+    fn duplicated_face_is_rejected() {
+        let points = [FaceId::new(1), FaceId::new(2)];
+        let answers = [
+            (FaceId::new(1), Some(0)),
+            (FaceId::new(1), Some(1)),
+            (FaceId::new(2), Some(1)),
+        ];
+
+        let error = Labels::from_answers(&points, &answers).expect_err("doppeltes Gesicht");
+        assert!(error.to_string().contains("zweimal"), "{error}");
+        assert!(error.to_string().contains('1'), "{error}");
+    }
+
+    // clustering-plugin AC-3: Fehlt ein Gesicht in der Antwort, bricht der Lauf
+    // ab und nennt es — statt es still als Rauschen zu behandeln.
+    #[test]
+    fn missing_face_is_rejected() {
+        let points = [FaceId::new(1), FaceId::new(2)];
+        let answers = [(FaceId::new(1), Some(0))];
+
+        let error = Labels::from_answers(&points, &answers).expect_err("fehlendes Gesicht");
+        assert!(error.to_string().contains("nicht"), "{error}");
+        assert!(error.to_string().contains('2'), "{error}");
+    }
+
+    // clustering-plugin AC-1: Eine Lücke in der Nummerierung wird abgelehnt.
+    // Würde sie stillschweigend geschlossen, stünde Gruppe 2 plötzlich als
+    // Gruppe 1 im Bestand, und die Zuordnung wäre unbemerkt falsch.
+    #[test]
+    fn gap_in_group_numbers_is_rejected() {
+        let points = [FaceId::new(1), FaceId::new(2)];
+        let answers = [(FaceId::new(1), Some(0)), (FaceId::new(2), Some(2))];
+
+        let error = Labels::from_answers(&points, &answers).expect_err("Lücke");
+        assert!(error.to_string().contains("lückenlos"), "{error}");
     }
 }

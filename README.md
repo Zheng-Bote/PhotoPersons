@@ -347,6 +347,38 @@ Kopfzeile. Wie man es baut und wie man ein eigenes schreibt, steht dort.
 Die Schnittstelle steht in [`wit/formatter.wit`](wit/formatter.wit) — sie ist die
 Wahrheit über die ABI, nicht die Dokumentation daneben.
 
+### Gruppierungs-Plugins
+
+Auch das Verfahren der Gruppierung lässt sich austauschen. Ein Plugin bekommt
+Verfahren, Einstellungen und die Vektoren als Werte und antwortet mit Gruppen je
+Gesicht; es sieht keine Pfade, keinen Bestand und keine Bilddaten.
+
+```toml
+[plugins]
+clustering = "/pfad/zu/cluster-demo.wasm"   # leer = dbscan/hdbscan im Kern
+memory_mb = 256                             # Vektoren brauchen Platz
+```
+
+Beide Kategorien teilen sich `fuel` und `memory_mb`. Die Vorgabe von 64 MB ist
+für große Bestände **zu klein**: Bei 512 Dimensionen braucht ein Gesicht rund
+2 KB, also 100.000 Gesichter etwa 200 MB. Reicht der Speicher nicht, ruft der
+Kern das Plugin gar nicht erst auf und nennt Bestand, Bedarf und Grenze — statt
+mitten im Gast abzubrechen.
+
+**Der Preis der Kategorie:** Ein Gruppierungs-Plugin *sieht die Embeddings*.
+Das sind biometrische Daten, und sie gehen an eine Komponente, die nicht zum
+Kern gehört. Sie bleibt im selben Prozess und hat keinen Datei-, Netz- oder
+Umgebungszugriff — aber wer ein fremdes Plugin einträgt, sollte wissen, was es
+zu sehen bekommt. Ohne Eintrag sieht es nichts: Die eingebauten Verfahren rechnen
+im Kern.
+
+Die Antwort trägt Gesichtskennungen, keine Positionen. Ein Plugin darf die Liste
+umsortieren; der Kern ordnet über die Kennungen zu und bricht ab, wenn ein
+Gesicht fehlt, doppelt oder unbekannt ist — statt eine Lücke still zu schließen.
+
+Ein Beispiel liegt unter [`plugins/cluster-demo/`](plugins/README.md); die
+Schnittstelle steht in [`wit/clusterer.wit`](wit/clusterer.wit).
+
 ## Modelle
 
 **Ein Modell wird nicht mitgeliefert** — weder im Repository noch im Paket. Es
@@ -400,6 +432,7 @@ references = "assigned"   # assigned = nur benannte Gesichter; all = auch erkann
 
 [plugins]
 export = ""               # Pfad zu einer Ausgabe-Komponente; leer = JSON
+clustering = ""            # Pfad zu einer Gruppierungs-Komponente; leer = Kern
 fuel = 100000000          # Rechenzeitgrenze je Aufruf
 memory_mb = 64            # Speicher des Gasts
 

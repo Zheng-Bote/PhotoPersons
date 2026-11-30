@@ -19,7 +19,8 @@
 use std::path::{Path, PathBuf};
 
 use photopersons_domain::{
-    ExportDocument, ExportFormatter, ExportPerson, ExportPhoto, FormatError,
+    Clusterer, ClusteringError, ClusteringRequest, EMBEDDING_DIMENSIONS, ExportDocument,
+    ExportFormatter, ExportPerson, ExportPhoto, FaceId, FormatError, Labels, Method,
 };
 use wasmtime::component::{Component, Linker};
 use wasmtime::{Config as WasmConfig, Engine, Store, StoreLimits, StoreLimitsBuilder};
@@ -33,6 +34,23 @@ wasmtime::component::bindgen!({
 });
 
 use photopersons::formatter::types as wit;
+
+// Eigener Modulbereich: `bindgen!` legt je WIT-Paket ein Modul an. Zwei Aufrufe
+// im selben Bereich würden denselben Namen doppelt definieren.
+mod cluster_wit {
+    wasmtime::component::bindgen!({
+        path: "../../wit/clusterer.wit",
+        world: "clusterer",
+    });
+}
+
+use cluster_wit::photopersons::clusterer::types as cluster_types;
+
+/// Die ABI der Gruppierungs-Kategorie.
+///
+/// Eine eigene Version neben `photopersons:formatter@0.1.0`: Zwei Kategorien
+/// dürfen sich einzeln weiterentwickeln.
+pub const CLUSTERING_ABI: &str = "photopersons:clusterer@0.1.0";
 
 /// Die ABI, die dieser Host spricht.
 pub const ABI: &str = "photopersons:formatter@0.1.0";
@@ -77,6 +95,13 @@ pub enum PluginError {
     ForeignInterface {
         /// Der Pfad.
         path: PathBuf,
+        /// Die Schnittstelle, die erwartet war.
+        ///
+        /// Sie gehört in die Meldung, weil zwei Kategorien zwei Schnittstellen
+        /// haben: Wer versehentlich ein Ausgabe-Plugin als Gruppierung einträgt,
+        /// soll den Namen der erwarteten Schnittstelle lesen, nicht den der
+        /// anderen.
+        expected: &'static str,
         /// Was der Übersetzer gesagt hat.
         reason: String,
     },
@@ -95,9 +120,13 @@ impl std::fmt::Display for PluginError {
                 "{} ist keine WebAssembly-Komponente: {reason}",
                 path.display()
             ),
-            Self::ForeignInterface { path, reason } => write!(
+            Self::ForeignInterface {
+                path,
+                expected,
+                reason,
+            } => write!(
                 f,
-                "{} spricht nicht die Schnittstelle {ABI}: {reason}",
+                "{} spricht nicht die Schnittstelle {expected}: {reason}",
                 path.display()
             ),
         }
@@ -160,6 +189,60 @@ impl WasiView for State {
             ctx: &mut self.wasi,
             table: &mut self.table,
         }
+    }
+}
+
+/// Baut einen Store mit den übergebenen Grenzen.
+///
+/// Gemeinsam für alle Kategorien: gleiche Sandbox, gleiche Grenzen. Eine zweite
+/// Kopie wäre eine zweite Stelle, an der die Sandbox versehentlich weiter wird.
+fn build_store(engine: &Engine, fuel: u64, memory_bytes: usize) -> Result<Store<State>, String> {
+    let limits = StoreLimitsBuilder::new().memory_size(memory_bytes).build();
+    let mut store = Store::new(
+        engine,
+        State {
+            // Leer: keine Verzeichnisse, keine Umgebung, keine Argumente.
+            wasi: WasiCtxBuilder::new().build(),
+            table: ResourceTable::new(),
+            limiter: Limiter {
+                limits,
+                denied_memory: false,
+            },
+        },
+    );
+    store.limiter(|state| &mut state.limiter);
+    store.set_fuel(fuel).map_err(|error| error.to_string())?;
+    Ok(store)
+}
+
+/// Ordnet einen Abbruch ein: Speicherlimit, Fuel oder gewöhnlicher Fehler.
+///
+/// Die Einordnung liest den **Zustand** des Stores, nicht den Fehlertext. Der
+/// Text unterscheidet sich je Plattform: Unter Linux meldet eine
+/// Fuel-Erschöpfung nur einen Trap mit Backtrace, ohne das Wort „fuel". Ein
+/// Test, der auf Textmatch baut, wäre grün auf macOS und rot auf Linux — genau
+/// das passierte im ersten CI-Lauf.
+fn failure_message(
+    path: &Path,
+    store: &Store<State>,
+    fuel: u64,
+    memory_bytes: usize,
+    reason: &str,
+) -> String {
+    let memory_denied = store.data().limiter.denied_memory;
+    let fuel_gone = matches!(store.get_fuel(), Ok(0) | Err(_));
+    if fuel_gone && !memory_denied {
+        format!(
+            "{} hat das Fuel-Limit von {fuel} überschritten",
+            path.display()
+        )
+    } else if memory_denied {
+        format!(
+            "{} hat das Speicherlimit von {memory_bytes} Bytes überschritten",
+            path.display()
+        )
+    } else {
+        format!("{} ist gescheitert: {reason}", path.display())
     }
 }
 
@@ -253,6 +336,7 @@ impl WasmFormatter {
             .probe()
             .map_err(|reason| PluginError::ForeignInterface {
                 path: path.clone(),
+                expected: ABI,
                 reason,
             })?;
 
@@ -274,22 +358,7 @@ impl WasmFormatter {
 
     /// Baut einen Store mit den übergebenen Grenzen.
     fn build_store(&self, fuel: u64, memory_bytes: usize) -> Result<Store<State>, String> {
-        let limits = StoreLimitsBuilder::new().memory_size(memory_bytes).build();
-        let mut store = Store::new(
-            &self.engine,
-            State {
-                // Leer: keine Verzeichnisse, keine Umgebung, keine Argumente.
-                wasi: WasiCtxBuilder::new().build(),
-                table: ResourceTable::new(),
-                limiter: Limiter {
-                    limits,
-                    denied_memory: false,
-                },
-            },
-        );
-        store.limiter(|state| &mut state.limiter);
-        store.set_fuel(fuel).map_err(|error| error.to_string())?;
-        Ok(store)
+        build_store(&self.engine, fuel, memory_bytes)
     }
 
     /// Instanziiert die Komponente in einen fertigen Store.
@@ -316,26 +385,13 @@ impl WasmFormatter {
     /// Ein Test, der auf Textmatch baut, wäre grün auf macOS und rot auf Linux —
     /// genau das passierte im ersten CI-Lauf.
     fn classify(&self, store: &Store<State>, reason: &str) -> FormatError {
-        let memory_denied = store.data().limiter.denied_memory;
-        let fuel_gone = matches!(store.get_fuel(), Ok(0) | Err(_));
-        if fuel_gone && !memory_denied {
-            FormatError::Failed(format!(
-                "{} hat das Fuel-Limit von {} überschritten",
-                self.path.display(),
-                self.fuel
-            ))
-        } else if memory_denied {
-            FormatError::Failed(format!(
-                "{} hat das Speicherlimit von {} Bytes überschritten",
-                self.path.display(),
-                self.memory_bytes
-            ))
-        } else {
-            FormatError::Failed(format!(
-                "{} ist beim Formatieren gescheitert: {reason}",
-                self.path.display()
-            ))
-        }
+        FormatError::Failed(failure_message(
+            &self.path,
+            store,
+            self.fuel,
+            self.memory_bytes,
+            reason,
+        ))
     }
 }
 
@@ -393,4 +449,219 @@ fn photo_to_wit(photo: &ExportPhoto) -> wit::Photo {
 /// ist die erste Zeile die Aussage.
 fn first_line(message: &str) -> String {
     message.lines().next().unwrap_or(message).to_owned()
+}
+
+/// Ein geladenes Gruppierungs-Plugin.
+///
+/// Dieselbe Mechanik wie beim Formatter: Die Komponente wird einmal übersetzt,
+/// jeder Aufruf bekommt einen frischen `Store` mit eigener Sandbox und eigenen
+/// Grenzen.
+pub struct WasmClusterer {
+    engine: Engine,
+    component: Component,
+    path: PathBuf,
+    /// Der Name, unter dem die Gruppen gespeichert werden.
+    name: String,
+    fuel: u64,
+    memory_bytes: usize,
+}
+
+impl std::fmt::Debug for WasmClusterer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WasmClusterer")
+            .field("path", &self.path)
+            .field("name", &self.name)
+            .field("fuel", &self.fuel)
+            .field("memory_bytes", &self.memory_bytes)
+            .finish_non_exhaustive()
+    }
+}
+
+impl WasmClusterer {
+    /// Lädt eine Komponente aus einer Datei.
+    ///
+    /// # Errors
+    ///
+    /// Liefert [`PluginError::Unreadable`], wenn die Datei fehlt oder nicht
+    /// lesbar ist, [`PluginError::NotAComponent`], wenn sie kein
+    /// Component-Model-Binary ist, und [`PluginError::ForeignInterface`], wenn
+    /// sie die Gruppierungs-Schnittstelle nicht anbietet.
+    pub fn load(path: impl AsRef<Path>) -> Result<Self, PluginError> {
+        Self::with_limits(path, DEFAULT_FUEL, DEFAULT_MEMORY_MB)
+    }
+
+    /// Lädt eine Komponente mit eigenen Grenzen.
+    ///
+    /// # Errors
+    ///
+    /// Wie [`Self::load`].
+    pub fn with_limits(
+        path: impl AsRef<Path>,
+        fuel: u64,
+        memory_mb: u64,
+    ) -> Result<Self, PluginError> {
+        let path = path.as_ref().to_path_buf();
+        let engine = engine().map_err(|reason| PluginError::NotAComponent {
+            path: path.clone(),
+            reason,
+        })?;
+
+        let bytes = std::fs::read(&path).map_err(|error| PluginError::Unreadable {
+            path: path.clone(),
+            reason: error.to_string(),
+        })?;
+
+        let component =
+            Component::new(&engine, &bytes).map_err(|error| PluginError::NotAComponent {
+                path: path.clone(),
+                reason: first_line(&error.to_string()),
+            })?;
+
+        // Der Name kommt aus dem Dateinamen: „cluster-demo.wasm" wird zu
+        // „cluster-demo". Er landet in `clusters.method` und ist damit die
+        // Antwort auf die Frage, womit eine Gruppe entstanden ist.
+        let name = path
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .filter(|stem| !stem.is_empty())
+            .unwrap_or_else(|| "plugin".to_owned());
+
+        let memory_bytes =
+            usize::try_from(memory_mb.saturating_mul(1024 * 1024)).unwrap_or(usize::MAX);
+
+        let probe = Self {
+            engine: engine.clone(),
+            component: component.clone(),
+            path: path.clone(),
+            name: name.clone(),
+            fuel,
+            memory_bytes,
+        };
+        probe
+            .probe()
+            .map_err(|reason| PluginError::ForeignInterface {
+                path: path.clone(),
+                expected: CLUSTERING_ABI,
+                reason,
+            })?;
+
+        Ok(Self {
+            engine,
+            component,
+            path,
+            name,
+            fuel,
+            memory_bytes,
+        })
+    }
+
+    /// Der Pfad, aus dem das Plugin geladen wurde.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Instanziiert die Komponente in einen fertigen Store.
+    fn instantiate_in(&self, store: &mut Store<State>) -> Result<cluster_wit::Clusterer, String> {
+        let mut linker = Linker::<State>::new(&self.engine);
+        wasmtime_wasi::p2::add_to_linker_sync(&mut linker).map_err(|error| error.to_string())?;
+        cluster_wit::Clusterer::instantiate(store, &self.component, &linker)
+            .map_err(|error| first_line(&error.to_string()))
+    }
+
+    /// Prüft beim Laden die Schnittstelle — mit eigenen, großzügigen Grenzen.
+    fn probe(&self) -> Result<(), String> {
+        let mut store = build_store(&self.engine, PROBE_FUEL, usize::MAX)?;
+        self.instantiate_in(&mut store).map(|_| ())
+    }
+
+    /// Ordnet einen Abbruch ein; wie beim Formatter über den Store-Zustand.
+    fn classify(&self, store: &Store<State>, reason: &str) -> ClusteringError {
+        ClusteringError::Failed(failure_message(
+            &self.path,
+            store,
+            self.fuel,
+            self.memory_bytes,
+            reason,
+        ))
+    }
+
+    /// Was der Aufruf im Gast schätzungsweise braucht.
+    ///
+    /// Grob, aber bewusst großzügig: Vektoren, Kennungen und Rahmen. Der Wert
+    /// entscheidet, ob das Plugin überhaupt aufgerufen wird; er ist keine
+    /// Laufzeitzusage.
+    fn estimated_bytes(points: usize) -> usize {
+        let per_point = EMBEDDING_DIMENSIONS.saturating_mul(4).saturating_add(16);
+        points.saturating_mul(per_point)
+    }
+}
+
+impl Clusterer for WasmClusterer {
+    fn method_name(&self) -> &str {
+        &self.name
+    }
+
+    fn cluster(&self, request: ClusteringRequest<'_>) -> Result<Labels, ClusteringError> {
+        // Vor dem Aufruf, nicht danach: Ein Bestand, der nicht hineinpasst,
+        // soll eine Meldung mit beiden Zahlen ergeben — nicht einen Abbruch
+        // mitten im Gast, dessen Ursache man am Fehlertext raten müsste.
+        let needed = Self::estimated_bytes(request.points.len());
+        if needed > self.memory_bytes {
+            return Err(ClusteringError::Failed(format!(
+                "{}: {} gesichter brauchen geschätzt {} Bytes, erlaubt sind {} — \
+                 [plugins] memory_mb erhöhen",
+                self.path.display(),
+                request.points.len(),
+                needed,
+                self.memory_bytes
+            )));
+        }
+
+        let faces: Vec<FaceId> = request.points.iter().map(|(face, _)| *face).collect();
+        let points: Vec<cluster_types::Point> = request
+            .points
+            .iter()
+            .map(|(face, embedding)| cluster_types::Point {
+                face: face.get(),
+                values: embedding.values().to_vec(),
+            })
+            .collect();
+
+        let method = match request.method {
+            Method::Dbscan => cluster_types::Method::Dbscan,
+            Method::Hdbscan => cluster_types::Method::Hdbscan,
+        };
+        let settings = cluster_types::Settings {
+            min_points: u32::try_from(request.settings.min_points).unwrap_or(u32::MAX),
+            min_cluster_size: u32::try_from(request.settings.min_cluster_size).unwrap_or(u32::MAX),
+            threshold: request.threshold,
+        };
+
+        let mut store =
+            build_store(&self.engine, self.fuel, self.memory_bytes).map_err(|reason| {
+                ClusteringError::Failed(format!("{}: {reason}", self.path.display()))
+            })?;
+
+        let instance = match self.instantiate_in(&mut store) {
+            Ok(instance) => instance,
+            Err(reason) => return Err(self.classify(&store, &reason)),
+        };
+
+        match instance.call_cluster(&mut store, method, settings, &points) {
+            Ok(Ok(answers)) => {
+                // Zuordnung über die Kennung, nicht über die Position.
+                let answers: Vec<(FaceId, Option<u32>)> = answers
+                    .iter()
+                    .map(|answer| (FaceId::new(answer.face), answer.group))
+                    .collect();
+                Labels::from_answers(&faces, &answers)
+            }
+            Ok(Err(message)) => Err(ClusteringError::Failed(format!(
+                "{}: {message}",
+                self.path.display()
+            ))),
+            Err(trap) => Err(self.classify(&store, &trap.to_string())),
+        }
+    }
 }

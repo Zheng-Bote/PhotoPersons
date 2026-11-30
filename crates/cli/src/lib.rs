@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use photopersons_adapter_persistence::InMemoryPhotoRepository;
-use photopersons_adapter_plugin::WasmFormatter;
+use photopersons_adapter_plugin::{WasmClusterer, WasmFormatter};
 use photopersons_adapter_scan::FsPhotoSource;
 use photopersons_adapter_sqlite::SqlitePhotoRepository;
 use photopersons_adapter_vision::{
@@ -24,7 +24,8 @@ use photopersons_application::{
     ScanSummary,
 };
 use photopersons_domain::{
-    ClusterId, FaceDetector, FaceEmbedder, PersonId, ScanError, StorageError, VisionError,
+    ClusterId, Clusterer, FaceDetector, FaceEmbedder, PersonId, ScanError, StorageError,
+    VisionError,
 };
 use photopersons_infrastructure::config::ReferenceScope;
 use photopersons_infrastructure::{
@@ -464,7 +465,23 @@ fn cluster(config: &Config) -> Result<(), CliError> {
         "gruppierung startet"
     );
 
-    let summary = ClusterService::new(
+    // Erst hier laden, nicht beim Start: Ein Clustering-Plugin wird nur
+    // gebraucht, wenn wirklich gruppiert wird. Ein Fehler nennt den Pfad.
+    let plugin = config.plugins.clustering.trim();
+    let clusterer = if plugin.is_empty() {
+        None
+    } else {
+        let loaded =
+            WasmClusterer::with_limits(plugin, config.plugins.fuel, config.plugins.memory_mb)?;
+        tracing::info!(
+            plugin = %loaded.path().display(),
+            name = loaded.method_name(),
+            "gruppierungs-plugin geladen"
+        );
+        Some(loaded)
+    };
+
+    let mut service = ClusterService::new(
         &repository,
         &model,
         method,
@@ -472,8 +489,13 @@ fn cluster(config: &Config) -> Result<(), CliError> {
         settings,
     )
     .with_hdbscan_min_faces(config.clustering.hdbscan_min_faces)
-    .with_persons(&repository)
-    .run()?;
+    .with_persons(&repository);
+
+    if let Some(clusterer) = &clusterer {
+        service = service.with_clusterer(clusterer);
+    }
+
+    let summary = service.run()?;
     print_cluster_summary(&summary);
     Ok(())
 }

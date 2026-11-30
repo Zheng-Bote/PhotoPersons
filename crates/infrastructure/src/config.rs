@@ -219,7 +219,10 @@ impl Config {
             reason: reason.to_owned(),
         };
 
-        if self.plugins.export.trim().is_empty() {
+        // Eine Kategorie genügt: Wer irgendein Plugin setzt, braucht Grenzen
+        // für alle. Getrennte Grenzen je Kategorie wären eine zweite Wahrheit
+        // über dieselbe Sandbox.
+        if self.plugins.export.trim().is_empty() && self.plugins.clustering.trim().is_empty() {
             return Ok(());
         }
         if self.plugins.fuel == 0 {
@@ -505,6 +508,8 @@ impl Default for Clustering {
 pub struct Plugins {
     /// Pfad zur Ausgabe-Komponente; leer = eingebautes JSON.
     pub export: String,
+    /// Pfad zur Gruppierungs-Komponente; leer = eingebaute Verfahren.
+    pub clustering: String,
     /// Rechenzeitgrenze je Aufruf, in Fuel.
     ///
     /// Eine Obergrenze gegen Endlosschleifen, keine Laufzeitzusage: Wie viel
@@ -518,6 +523,7 @@ impl Default for Plugins {
     fn default() -> Self {
         Self {
             export: String::new(),
+            clustering: String::new(),
             fuel: 100_000_000,
             memory_mb: 64,
         }
@@ -1048,5 +1054,56 @@ channel_order = "rgb"
                 .to_string()
                 .contains("photopersons-gibt-es-nicht.toml")
         );
+    }
+}
+
+#[cfg(test)]
+mod plugin_tests {
+    use super::*;
+
+    fn temp_file(name: &str, content: &str) -> PathBuf {
+        use std::io::Write as _;
+        let mut path = std::env::temp_dir();
+        path.push(format!("photopersons-{name}-{}.toml", std::process::id()));
+        let mut file = fs::File::create(&path).expect("Testdatei anlegen");
+        file.write_all(content.as_bytes())
+            .expect("Testdatei füllen");
+        path
+    }
+
+    // clustering-plugin AC-5: Der Pfad zur Gruppierungs-Komponente wird gelesen;
+    // ohne Eintrag bleibt die Kategorie leer und der eingebaute Weg gilt.
+    #[test]
+    fn clustering_plugin_path_is_read_from_the_file() {
+        let path = temp_file(
+            "clustering-plugin",
+            r#"
+[plugins]
+clustering = "/pfad/zu/cluster-demo.wasm"
+memory_mb = 256
+"#,
+        );
+        let config = Config::load(&path).expect("gültige Konfiguration");
+
+        assert_eq!(config.plugins.clustering, "/pfad/zu/cluster-demo.wasm");
+        assert_eq!(config.plugins.memory_mb, 256);
+        assert_eq!(config.plugins.export, "", "Export bleibt leer");
+    }
+
+    // clustering-plugin AC-5: Eine gesetzte Kategorie ohne Speicher wird beim
+    // Laden abgelehnt — nicht erst beim ersten Lauf.
+    #[test]
+    fn clustering_plugin_without_memory_is_rejected() {
+        let path = temp_file(
+            "clustering-memory",
+            r#"
+[plugins]
+clustering = "/pfad/zu/cluster-demo.wasm"
+memory_mb = 0
+"#,
+        );
+        let error = Config::load(&path).expect_err("Speicher null");
+
+        assert!(error.to_string().contains("memory_mb"), "{error}");
     }
 }
