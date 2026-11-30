@@ -387,6 +387,8 @@ fn missing_plugin_names_the_path() {
 
 // plugin-system AC-1: Die Hilfe zu `export` behauptet nicht mehr, die Ausgabe
 // sei immer JSON — seit den Plugins kommt das Format aus der Konfiguration.
+// release-zero-one-two AC-3: derselbe Test belegt, dass das ausgelieferte
+// Binary den korrigierten Text trägt — der Grund für dieses Release.
 #[test]
 fn export_help_does_not_promise_json_only() {
     let output = run(&["export", "--help"]);

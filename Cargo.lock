@@ -1694,14 +1694,14 @@ dependencies = [
 
 [[package]]
 name = "photopersons-adapter-persistence"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "photopersons-domain",
 ]
 
 [[package]]
 name = "photopersons-adapter-plugin"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "photopersons-domain",
  "tempfile",
@@ -1711,7 +1711,7 @@ dependencies = [
 
 [[package]]
 name = "photopersons-adapter-scan"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "photopersons-domain",
  "rayon",
@@ -1723,7 +1723,7 @@ dependencies = [
 
 [[package]]
 name = "photopersons-adapter-sqlite"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "photopersons-domain",
  "rusqlite",
@@ -1732,7 +1732,7 @@ dependencies = [
 
 [[package]]
 name = "photopersons-adapter-vision"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "image",
  "ort",
@@ -1742,7 +1742,7 @@ dependencies = [
 
 [[package]]
 name = "photopersons-application"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "photopersons-adapter-persistence",
  "photopersons-domain",
@@ -1753,7 +1753,7 @@ dependencies = [
 
 [[package]]
 name = "photopersons-cli"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "clap",
  "image",
@@ -1771,14 +1771,14 @@ dependencies = [
 
 [[package]]
 name = "photopersons-domain"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "photopersons-infrastructure"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde",
  "toml 0.8.23",
