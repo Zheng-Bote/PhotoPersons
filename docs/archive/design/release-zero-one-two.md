@@ -1,6 +1,6 @@
 ---
 feature: release-zero-one-two
-status: draft
+status: archived
 archive-after:
 touches:
   - Cargo.toml
@@ -12,6 +12,7 @@ touches:
   - docs/design/release-zero-one-two.md
   - crates/cli/tests/release.rs
   - crates/cli/tests/cli.rs
+release: 0.1.2
 ---
 
 # Tech Spec — Release 0.1.2: Hilfetext von export ausliefern (`release-zero-one-two`)

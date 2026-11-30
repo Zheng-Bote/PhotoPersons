@@ -48,6 +48,7 @@ fn workspace_version() -> String {
 // release-zero-one-one AC-1: Das gebaute Binary meldet die Version aus dem
 // Workspace-Paket.
 // release-zero-one-two AC-1: derselbe version-agnostische Test deckt 0.1.2.
+// release-zero-one-three AC-1: und 0.1.3 — dieselbe Prüfung, kein zweiter Test.
 #[test]
 fn binary_reports_workspace_version() {
     let output = Command::new(env!("CARGO_BIN_EXE_photopersons"))
@@ -71,6 +72,7 @@ fn binary_reports_workspace_version() {
 // release-zero-one-one AC-2: Der Paketbau übernimmt die Version in die
 // Dateinamen, und die Prüfsummendatei passt dazu.
 // release-zero-one-two AC-2: derselbe version-agnostische Test deckt 0.1.2.
+// release-zero-one-three AC-2: und 0.1.3.
 #[test]
 fn package_names_carry_the_version() {
     let directory = tempfile::tempdir().expect("Verzeichnis");
@@ -127,6 +129,7 @@ fn package_names_carry_the_version() {
 // dem Workspace passen — sonst zeigt sie im Release auf 404.
 // release-zero-one-two AC-1: dasselbe für 0.1.2 — README und Build müssen
 // dieselbe Version nennen.
+// release-zero-one-three AC-1: dasselbe für 0.1.3.
 #[test]
 fn readme_names_match_the_version() {
     let readme = std::fs::read_to_string(workspace_root().join("README.md")).expect("README");
@@ -146,6 +149,7 @@ fn readme_names_match_the_version() {
 // release-zero-one-one AC-4: Die Architekturdokumentation nennt den Stand, den
 // sie beschreibt.
 // release-zero-one-two AC-1: dasselbe für 0.1.2.
+// release-zero-one-three AC-1: dasselbe für 0.1.3.
 #[test]
 fn architecture_names_the_release() {
     let text = std::fs::read_to_string(workspace_root().join("docs/arc42.md")).expect("arc42");
@@ -155,4 +159,43 @@ fn architecture_names_the_release() {
         text.contains(&format!("release: {version}")),
         "arc42 nennt release: {version} nicht"
     );
+}
+
+// release-zero-one-three AC-4: Nach einem Release liegt kein abgeschlossenes
+// Feature mehr unter den aktiven Artefakten. Ein Feature, das `implemented` ist,
+// gehört nach `docs/archive` — sonst liest jemand erledigte Anforderungen als
+// gültig (SDD-050).
+//
+// Der Test zählt die Dateien auf, statt Slugs zu nennen: Dann gilt er auch für
+// das nächste Release, ohne nachgeführt zu werden.
+#[test]
+fn no_archived_feature_stays_active() {
+    let mut checked = 0;
+    for directory in ["docs/prd", "docs/design"] {
+        let path = workspace_root().join(directory);
+        let entries = std::fs::read_dir(&path).unwrap_or_else(|error| {
+            panic!("{directory} nicht lesbar: {error}");
+        });
+        for entry in entries {
+            let entry = entry.expect("Eintrag");
+            let file = entry.path();
+            if file.extension().is_none_or(|extension| extension != "md") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&file).expect("Artefakt lesbar");
+            let status = text.lines().find_map(|line| {
+                line.strip_prefix("status:")
+                    .map(|value| value.trim().to_owned())
+            });
+            let status = status.unwrap_or_default();
+            checked += 1;
+            assert!(
+                status != "implemented" && status != "archived",
+                "{} liegt noch aktiv mit status: {status} — nach docs/archive verschieben",
+                file.display()
+            );
+        }
+    }
+    // Ein leerer Lauf wäre grün, ohne etwas geprüft zu haben.
+    assert!(checked > 0, "keine Artefakte gefunden — Pfade prüfen");
 }

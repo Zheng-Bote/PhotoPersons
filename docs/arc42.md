@@ -1,6 +1,6 @@
 ---
 status: active
-release: 0.1.2
+release: 0.1.3
 ---
 <!--
 Gliederung: arc42-Template 9.1, © Dr. Peter Hruschka, Dr. Gernot Starke und Mitwirkende, https://arc42.org
@@ -13,7 +13,7 @@ Geändert: deutsche Übersetzung der Gliederung, Hilfetexte gekürzt (SDD Studio
 Gliederung nach dem [arc42](https://arc42.org)-Template 9.1 (© Dr. Peter Hruschka,
 Dr. Gernot Starke und Mitwirkende), lizenziert unter
 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/); deutsche Fassung der
-Gliederung. Stand **0.1.2** (2026-11-30). Nachgeführt je Release, nicht als Feature
+Gliederung. Stand **0.1.3** (2026-11-30). Nachgeführt je Release, nicht als Feature
 geplant (`docs/notes/roadmap.md`).
 
 Ranghöchstes Artefakt bleibt `constitution.md`. Wo diese Dokumentation ihr
@@ -171,20 +171,21 @@ Adapter — der einzige Ort, an dem die Außenwelt bekannt ist (Architektur 8).
 | Crate | Verantwortung | Zeilen (mit Tests) |
 |---|---|---|
 | `domain` | Kennungen, Wertobjekte, Ports, reine Verfahren | 3.707 |
-| `application` | scan, detect, embed, cluster, person, recognize, export | 3.529 |
+| `application` | scan, detect, embed, cluster, person, recognize, export | 3.535 |
 | `adapter-vision` | ONNX Runtime, RetinaFace, ArcFace, Ausrichtung, Dekodierung | 2.904 |
-| `cli` | Argumentabbildung und Ausgabe | 2.880 |
+| `cli` | Argumentabbildung und Ausgabe | 2.927 |
 | `adapter-sqlite` | Schema, Migration, alle Speicher-Ports | 2.223 |
 | `infrastructure` | TOML-Konfiguration, Validierung, `tracing` | 1.363 |
-| `adapter-plugin` | Plugin-Host: lädt Komponenten beider Kategorien unter Wasmtime | 1.005 |
+| `adapter-plugin` | Plugin-Host: lädt Komponenten beider Kategorien unter Wasmtime | 1.014 |
 | `adapter-persistence` | In-Memory-Implementierung für Tests und Meldung | 375 |
 | `adapter-scan` | Dateisystem als Bildquelle | 266 |
 
-Zusammen 18.252 Zeilen in 58 Dateien (`git ls-files -co --exclude-standard 'crates/*.rs' | xargs cat | wc -l`).
+Zusammen 18.314 Zeilen in 58 Dateien (`git ls-files 'crates/*.rs' | xargs cat | wc -l`).
 
 Die Zahlen sind der Stand mit der zweiten Plugin-Kategorie; vorher waren es 17.250
-Zeilen. Gezählt werden alle Rust-Dateien unter `crates/`, auch die noch nicht
-eingecheckte `crates/adapter-plugin/tests/clustering.rs` — deshalb `-co`.
+Zeilen. Gezählt werden alle eingecheckten Rust-Dateien unter `crates/` — die
+Beispiel-Plugins unter `plugins/` nicht, sie sind eigene Crates außerhalb des
+Workspace.
 
 **Module im Kern**
 

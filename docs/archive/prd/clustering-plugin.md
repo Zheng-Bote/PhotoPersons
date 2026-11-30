@@ -1,6 +1,6 @@
 ---
 feature: clustering-plugin
-status: draft
+status: archived
 archive-after:
 touches:
   - wit/clusterer.wit
@@ -15,6 +15,7 @@ touches:
   - docs/notes/**
   - README.md
   - docs/arc42.md
+release: 0.1.3
 ---
 
 # PRD — Clustering als Plugin-Kategorie (`clustering-plugin`)
