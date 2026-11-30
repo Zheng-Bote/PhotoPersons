@@ -414,7 +414,7 @@ fn release_workflow_runs_on_tag_and_publishes() {
     );
 }
 
-// Die Release-Notes stehen im Repo (`docs/notes/release-<version>.md`) und
+// Die Release-Notes stehen im Repo (`docs/notes/release-v<version>.md`) und
 // werden beim Tag aus der Datei genommen, nicht aus der Commit-Liste. Ohne
 // diesen Test fällt es erst beim nächsten Tag auf — und dann ist der Text
 // schon veröffentlicht.
@@ -422,18 +422,24 @@ fn release_workflow_runs_on_tag_and_publishes() {
 // Geprüft wird wieder die Datei als Text, aus demselben Grund wie oben: Ein
 // YAML-Parser wäre eine Abhängigkeit für eine Handvoll Zeilen.
 //
+// **Der Test füllt die Pfadvorlage aus dem Workflow aus**, statt nur zu prüfen,
+// dass irgendwo `docs/notes` steht. Genau daran ist die erste Fassung
+// gescheitert: Sie suchte `release-${TAG#v}.md` — ohne das `v` im Namen —, fand
+// nichts, fiel auf die Commit-Liste zurück, und ein Test, der nur `docs/notes`
+// prüfte, blieb grün. Der Fehler wurde erst beim ersten echten Tag sichtbar.
+//
 // release-zero-one-three AC-3: Derselbe Test prüft, dass zu jedem Release im
 // Repo eine Notizdatei existiert, die nicht leer ist und ihre Version nennt —
 // genau die Zusage, die der Workflow seit #60 nutzt.
+//
+// notes-path-fix AC-1: Der Test füllt die Pfadvorlage des Workflows aus und
+// gleicht sie mit der Datei im Repo ab. Mit dem falschen Ausdruck
+// `release-${TAG#v}.md` wird er rot — das war der Fehler bei v0.1.3.
 #[test]
 fn release_workflow_prefers_the_notes_in_the_repository() {
     let path = workspace_root().join(".github/workflows/release.yml");
     let workflow = std::fs::read_to_string(&path).expect("release.yml lesbar");
 
-    assert!(
-        workflow.contains("docs/notes/release-"),
-        "der Workflow sucht die Notiz nicht im Repo"
-    );
     assert!(
         workflow.contains("--notes-file"),
         "der Workflow nimmt keine Notizdatei"
@@ -445,9 +451,29 @@ fn release_workflow_prefers_the_notes_in_the_repository() {
         "ohne Rückfall scheitert ein Tag, dessen Notiz noch fehlt"
     );
 
+    // Die Vorlage aus dem Workflow nehmen und wie die Shell ausfüllen. Weicht
+    // sie von den Dateinamen im Repo ab, findet der Workflow nichts — und der
+    // Rückfall tritt ein, ohne dass etwas rot wird. Deshalb hier der Abgleich.
+    let template = workflow
+        .lines()
+        .find_map(|line| {
+            line.trim()
+                .strip_prefix("notes_file=")
+                .map(|value| value.trim().trim_matches('"').to_owned())
+        })
+        .expect("der Workflow setzt keinen Notizpfad");
+
+    let version = workspace_version_from_manifest();
+    let expected = expand_notes_path(&template, &version);
+    assert!(
+        workspace_root().join(&expected).is_file(),
+        "der Workflow erwartet {expected} — diese Datei gibt es nicht.\n\
+         Vorlage: {template}"
+    );
+
     // Zu jedem Release im Repo gehoert eine nicht-leere Notizdatei mit
     // Versionsnummer im Namen. Die Pruefung zählt die Dateien auf, statt
-    // Versionen aufzuzählen: Dann gilt sie auch für v0.1.3.
+    // Versionen aufzuzählen: Dann gilt sie auch für die nächste.
     let directory = workspace_root().join("docs/notes");
     let mut found = 0;
     for entry in std::fs::read_dir(&directory).expect("docs/notes lesbar") {
@@ -468,4 +494,40 @@ fn release_workflow_prefers_the_notes_in_the_repository() {
         found += 1;
     }
     assert!(found >= 3, "zu wenige Notizdateien im Repo: {found}");
+}
+
+/// Die Version aus `[workspace.package]` in `Cargo.toml`.
+fn workspace_version_from_manifest() -> String {
+    let manifest =
+        std::fs::read_to_string(workspace_root().join("Cargo.toml")).expect("Cargo.toml");
+    let mut in_package = false;
+    for line in manifest.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("[workspace.package]") {
+            in_package = true;
+            continue;
+        }
+        if in_package {
+            if trimmed.starts_with('[') {
+                break;
+            }
+            if let Some(rest) = trimmed.strip_prefix("version") {
+                return rest
+                    .trim_start_matches([' ', '='])
+                    .trim_matches('"')
+                    .to_owned();
+            }
+        }
+    }
+    panic!("keine Version in [workspace.package]");
+}
+
+/// Füllt die Pfadvorlage des Workflows aus, wie die Shell es täte.
+///
+/// `TAG` ist der Tag-Name (`v0.1.3`); `${TAG#v}` ist derselbe ohne führendes
+/// `v`. Mehr Ersetzungen kennt die Vorlage nicht.
+fn expand_notes_path(template: &str, version: &str) -> String {
+    template
+        .replace("${TAG#v}", version)
+        .replace("${TAG}", &format!("v{version}"))
 }

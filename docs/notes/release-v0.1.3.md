@@ -90,8 +90,17 @@ cargo clippy --workspace --all-targets 0 Befunde
 Artefakte                              von CI gebaut, Prüfsummen gegengeprüft
 ```
 
-Zum ersten Mal stammen diese Notes **aus dem Repository**
-(`docs/notes/release-v0.1.3.md`) statt aus der automatischen Commit-Liste: Der
-Release-Workflow nimmt die Datei, wenn es sie gibt. Bis 0.1.2 war das nicht so — deshalb
-steht der Text hier und nicht nur bei GitHub, und ein Neu-Bau des Releases überschreibt
-ihn nicht mehr mit einer Liste von Pull Requests.
+Diese Notes stehen im Repository (`docs/notes/release-v0.1.3.md`). Der Release-Workflow
+nimmt die Datei, wenn es sie gibt, und fällt sonst auf die automatische Commit-Liste
+zurück. Bis 0.1.2 gab es diesen Weg nicht.
+
+**Beim ersten Versuch hat er nicht gegriffen.** Der Workflow baute den Pfad mit
+`${TAG#v}` — `release-0.1.3.md` ohne führendes `v` —, die Datei heißt aber
+`release-v0.1.3.md`. Der `-f`-Test scheiterte, der Rückfall trat ein, und das Release
+trug die Commit-Liste. Der Fehler ist behoben (das `v` bleibt im Namen), und ein Test
+füllt jetzt die Pfadvorlage aus dem Workflow aus und gleicht sie mit den Dateien im
+Repo ab — der alte Zustand macht ihn rot.
+
+Die Lehre ist dieselbe wie bei 0.1.0: Ein Workflow, der nur in CI läuft, ist ungeprüft,
+bis er gelaufen ist. Der Rückfall hat immerhin verhindert, dass das Release scheitert;
+falsch war nicht das Verhalten, sondern die Annahme, es sei schon geprüft.

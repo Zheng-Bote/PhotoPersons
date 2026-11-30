@@ -127,8 +127,13 @@ jobs:
           # gegen den veroeffentlichten Text geprueft, statt einer Commit-Liste.
           # Fehlt die Datei, bleibt die automatische Liste als Rueckfall — ein
           # Release soll nicht daran scheitern, dass die Notiz noch fehlt.
+          #
+          # Der Dateiname behaelt das `v` aus dem Tag: `release-v0.1.3.md`, wie
+          # alle Notizen im Repo heissen. `${TAG#v}` stand hier zuerst und baute
+          # `release-0.1.3.md` — der Test `-f` schlug fehl, und der erste Lauf
+          # von 0.1.3 veroeffentlichte die Commit-Liste statt dieser Notiz.
           notes=(--generate-notes)
-          notes_file="docs/notes/release-${TAG#v}.md"
+          notes_file="docs/notes/release-${TAG}.md"
           if [ -f "$notes_file" ]; then
             notes=(--notes-file "$notes_file")
           fi
