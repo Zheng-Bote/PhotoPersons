@@ -408,3 +408,47 @@ fn export_help_does_not_promise_json_only() {
         "die Hilfe nennt die konfigurierbare Ausgabe nicht: {help}"
     );
 }
+
+/// Konfiguration mit Datenbank und optionalem Clustering-Plugin.
+fn bestand_mit_clustering(directory: &tempfile::TempDir, plugin: Option<&str>) -> String {
+    let database = directory.path().join("bestand.sqlite");
+    let config = directory.path().join("photopersons.toml");
+    let plugins = plugin.map_or_else(String::new, |path| {
+        format!("\n[plugins]\nclustering = \"{path}\"\n")
+    });
+    std::fs::write(
+        &config,
+        format!("[database]\npath = \"{}\"\n{plugins}", database.display()),
+    )
+    .expect("Testkonfiguration schreiben");
+    config.display().to_string()
+}
+
+// clustering-plugin AC-5: Ohne `[plugins] clustering` läuft der eingebaute Weg —
+// der Befehl gelingt und nennt das Verfahren wie bisher.
+#[test]
+fn cluster_without_plugin_reports_method() {
+    let directory = tempfile::tempdir().expect("Verzeichnis");
+    let config = bestand_mit_clustering(&directory, None);
+
+    let output = run(&["--config", &config, "cluster"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+
+    let text = stdout(&output);
+    assert!(text.contains("gesichter:"), "{text}");
+    assert!(text.contains("verfahren:"), "{text}");
+}
+
+// clustering-plugin AC-5: Ein konfiguriertes, aber fehlendes Plugin wird beim
+// Gruppieren gemeldet — mit Pfad, nicht mit einer leeren Zusammenfassung.
+#[test]
+fn missing_clustering_plugin_names_the_path() {
+    let directory = tempfile::tempdir().expect("Verzeichnis");
+    let config = bestand_mit_clustering(&directory, Some("/gibt/es/nicht/cluster.wasm"));
+
+    let output = run(&["--config", &config, "cluster"]);
+    assert!(!output.status.success(), "{}", stdout(&output));
+
+    let message = stderr(&output);
+    assert!(message.contains("/gibt/es/nicht/cluster.wasm"), "{message}");
+}

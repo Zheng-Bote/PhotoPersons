@@ -6,6 +6,7 @@
 //! die Embeddings aus ONNX Runtime, Candle oder Tract, entscheidet der Adapter
 //! (`constitution.md`, Architektur 3 und 4).
 
+use crate::cluster::{ClusterSettings, ClusteringError, Labels, Method};
 use crate::embedding::{Embedding, ModelName};
 use crate::error::{StorageError, VisionError};
 use crate::export::{ExportDocument, ExportPerson, FormatError};
@@ -598,6 +599,60 @@ pub trait ExportFormatter: Send + Sync {
     /// Liefert [`FormatError::Failed`], wenn der Formatter nicht kann oder will;
     /// die Meldung wird dem Nutzer gezeigt.
     fn format(&self, document: &ExportDocument) -> Result<String, FormatError>;
+}
+
+/// Eine Anfrage an ein Gruppierungsverfahren.
+///
+/// Alles, was das Verfahren braucht, steht in diesem Wert: kein Bestand, kein
+/// Zugriff auf Vektoren, die nicht übergeben wurden. Die Punkte tragen ihre
+/// Kennung, damit die Antwort zugeordnet werden kann, ohne sich auf die
+/// Reihenfolge zu verlassen.
+pub struct ClusteringRequest<'a> {
+    /// Das Verfahren, das laufen soll — bereits nach der Rückfallregel des
+    /// Kerns entschieden.
+    pub method: Method,
+    /// Kosinusabstand, bis zu dem zwei Gesichter als gleich gelten.
+    pub threshold: f32,
+    /// Dichteparameter; ein Verfahren darf sie ignorieren, nicht umdeuten.
+    pub settings: ClusterSettings,
+    /// Die zu gruppierenden Gesichter mit ihren Vektoren.
+    pub points: &'a [(FaceId, Embedding)],
+}
+
+// Von Hand, nicht abgeleitet: Ein `{:?}` über die Anfrage würde alle Vektoren
+// ausgeben — und Embeddings sind biometrische Daten, die nicht ins Protokoll
+// gehören (`constitution.md`, Security 3).
+impl std::fmt::Debug for ClusteringRequest<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClusteringRequest")
+            .field("method", &self.method)
+            .field("threshold", &self.threshold)
+            .field("settings", &self.settings)
+            .field("points", &self.points.len())
+            .finish()
+    }
+}
+
+/// Gruppiert Gesichter nach Ähnlichkeit.
+///
+/// Der eingebaute Weg und ein Plugin sind gleichrangige Implementierungen
+/// dieses Ports; die Anwendung entscheidet, welche läuft. Die Rückgabe ist
+/// [`Labels`] — dieselbe Form, die auch die freien Funktionen liefern, damit
+/// nachgelagerte Schritte keinen Unterschied sehen.
+pub trait Clusterer: Send + Sync {
+    /// Der Name des Verfahrens, wie er mit den Gruppen gespeichert wird.
+    ///
+    /// Er landet in `clusters.method` und beantwortet später die Frage, womit
+    /// eine Gruppe entstanden ist.
+    fn method_name(&self) -> &str;
+
+    /// Gruppiert die Punkte der Anfrage.
+    ///
+    /// # Errors
+    ///
+    /// Liefert [`ClusteringError::Failed`], wenn das Verfahren nicht laufen
+    /// kann, und [`ClusteringError::Invalid`], wenn die Antwort unbrauchbar ist.
+    fn cluster(&self, request: ClusteringRequest<'_>) -> Result<Labels, ClusteringError>;
 }
 
 /// Zugriff auf den Bestand für einen Export.

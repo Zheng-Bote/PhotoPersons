@@ -1,0 +1,58 @@
+// Die Schnittstelle zwischen Kern und Gruppierungs-Plugins.
+//
+// Ein Plugin bekommt das Verfahren, die Einstellungen und die Vektoren als
+// Werte; es bekommt keine Handles, keinen Bestand, keine Pfade. Was nicht in
+// der Anfrage steht, ist für das Plugin nicht erreichbar.
+//
+// Die Antwort trägt Gesichtskennungen, keine Positionen: Ein Plugin darf die
+// Liste umsortieren, ohne dass Gruppen verrutschen. Genau das prüft der Host.
+package photopersons:clusterer@0.1.0;
+
+interface types {
+  /// Das Verfahren, das laufen soll — vom Kern nach seiner Rückfallregel
+  /// gewählt, nicht vom Plugin.
+  enum method {
+    dbscan,
+    hdbscan,
+  }
+
+  /// Dichteparameter. Ein Verfahren darf sie ignorieren, nicht umdeuten.
+  record settings {
+    /// Punkte, die ein Punkt in seiner Nachbarschaft braucht.
+    min-points: u32,
+    /// Kleinste zulässige Gruppengröße.
+    min-cluster-size: u32,
+    /// Kosinusabstand, bis zu dem zwei Gesichter als gleich gelten.
+    threshold: f32,
+  }
+
+  /// Ein Gesicht mit seinem Vektor.
+  record point {
+    face: u64,
+    /// Der Embedding-Vektor; die Dimension gibt der Kern vor.
+    values: list<f32>,
+  }
+
+  /// Die Gruppe eines Gesichts. `none` heißt Rauschen — ein Ergebnis, keine
+  /// Auslassung.
+  record assignment {
+    face: u64,
+    /// Gruppe ab 0, lückenlos nummeriert; `none` für Rauschen.
+    group: option<u32>,
+  }
+}
+
+world clusterer {
+  use types.{assignment, method, point, settings};
+
+  /// Gruppiert die Punkte. Ein Fehler ist ein Text, den der Nutzer sieht.
+  ///
+  /// Jedes übergebene Gesicht muss genau einmal in der Antwort stehen. Fehlt
+  /// eines, nennt das Plugin ein unbekanntes oder wiederholt es sich, bricht
+  /// der Kern ab, statt die Lücke zu füllen.
+  export cluster: func(
+    method: method,
+    settings: settings,
+    points: list<point>,
+  ) -> result<list<assignment>, string>;
+}

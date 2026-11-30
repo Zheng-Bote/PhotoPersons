@@ -473,3 +473,145 @@ fn capture_logs(body: impl FnOnce()) -> Vec<String> {
         .map(str::to_owned)
         .collect()
 }
+
+/// Ein Verfahren, das eine feste Antwort gibt und mitzählt, ob es gefragt wurde.
+struct FixedClusterer {
+    answers: Vec<(FaceId, Option<u32>)>,
+    name: String,
+    called: std::sync::atomic::AtomicUsize,
+}
+
+impl FixedClusterer {
+    fn new(answers: Vec<(FaceId, Option<u32>)>) -> Self {
+        Self {
+            answers,
+            name: "fest".to_owned(),
+            called: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    fn calls(&self) -> usize {
+        self.called.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl photopersons_domain::Clusterer for FixedClusterer {
+    fn method_name(&self) -> &str {
+        self.name.as_str()
+    }
+
+    fn cluster(
+        &self,
+        request: photopersons_domain::ClusteringRequest<'_>,
+    ) -> Result<photopersons_domain::Labels, photopersons_domain::ClusteringError> {
+        self.called
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let faces: Vec<FaceId> = request.points.iter().map(|(face, _)| *face).collect();
+        photopersons_domain::Labels::from_answers(&faces, &self.answers)
+    }
+}
+
+/// Ein Verfahren, das nicht liefert.
+struct FailingClusterer {
+    name: String,
+}
+
+impl photopersons_domain::Clusterer for FailingClusterer {
+    fn method_name(&self) -> &str {
+        self.name.as_str()
+    }
+
+    fn cluster(
+        &self,
+        _request: photopersons_domain::ClusteringRequest<'_>,
+    ) -> Result<photopersons_domain::Labels, photopersons_domain::ClusteringError> {
+        Err(photopersons_domain::ClusteringError::Failed(
+            "das verfahren ist abgebrochen".to_owned(),
+        ))
+    }
+}
+
+// clustering-plugin AC-2: Ist ein Verfahren gesetzt, rechnet es — und sein Name
+// steht mit den Gruppen im Bestand, nicht der des eingebauten Wegs.
+#[test]
+fn plugin_answers_are_used_and_named() {
+    let model = model();
+    let store = two_groups();
+    let answers = (1..=6).map(|face| (FaceId::new(face), Some(0))).collect();
+    let clusterer = FixedClusterer::new(answers);
+
+    let summary = ClusterService::new(
+        &store,
+        &model,
+        Method::Dbscan,
+        0.10,
+        ClusterSettings::default(),
+    )
+    .with_clusterer(&clusterer)
+    .run()
+    .expect("Lauf");
+
+    assert_eq!(clusterer.calls(), 1, "genau ein Aufruf je Lauf");
+    assert_eq!(summary.faces, 6);
+    assert_eq!(summary.groups, 1, "die Antwort des Verfahrens gilt");
+    assert_eq!(summary.largest, 6);
+
+    let stored = store.stored.lock().expect("Sperre");
+    assert_eq!(
+        stored[0].0, "fest",
+        "der Name des Verfahrens wird gespeichert"
+    );
+}
+
+// clustering-plugin AC-3: Scheitert das Verfahren, wird nichts gespeichert —
+// ein halber Lauf wäre schlimmer als keiner, weil die alten Gruppen weg wären.
+#[test]
+fn failed_clusterer_persists_nothing() {
+    let model = model();
+    let store = two_groups();
+
+    let error = ClusterService::new(
+        &store,
+        &model,
+        Method::Dbscan,
+        0.10,
+        ClusterSettings::default(),
+    )
+    .with_clusterer(&FailingClusterer {
+        name: "kaputt".to_owned(),
+    })
+    .run()
+    .expect_err("das verfahren scheitert");
+
+    assert!(error.to_string().contains("abgebrochen"), "{error}");
+    assert!(
+        store.stored.lock().expect("Sperre").is_empty(),
+        "es wurde trotzdem gespeichert"
+    );
+}
+
+// clustering-plugin AC-5: Ohne gesetztes Verfahren läuft der eingebaute Weg
+// unverändert — dieselben Gruppen und derselbe Name wie vor diesem Feature.
+#[test]
+fn without_plugin_the_builtin_runs() {
+    let model = model();
+    let store = two_groups();
+
+    let summary = ClusterService::new(
+        &store,
+        &model,
+        Method::Dbscan,
+        0.10,
+        ClusterSettings::default(),
+    )
+    .run()
+    .expect("Lauf");
+
+    assert_eq!(summary.groups, 2, "zwei Gruppen wie bisher");
+    assert_eq!(summary.faces, 6);
+    assert!(!summary.fell_back(), "kein Rückfall ohne Grund");
+
+    let stored = store.stored.lock().expect("Sperre");
+    assert_eq!(stored[0].0, "dbscan");
+    assert_eq!(stored[0].1.len(), 2);
+}

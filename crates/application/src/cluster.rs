@@ -10,8 +10,9 @@
 //! werden gezählt, nicht in die nächstbeste Gruppe gedrückt.
 
 use photopersons_domain::{
-    ClusterSettings, ClusterStore, Embedding, FaceId, Labels, Method, ModelName, PersonStore,
-    StorageError, cosine_distance, dbscan, effective_method, hdbscan,
+    ClusterSettings, ClusterStore, Clusterer, ClusteringError, ClusteringRequest, Embedding,
+    FaceId, Labels, Method, ModelName, PersonStore, StorageError, cosine_distance, dbscan,
+    effective_method, hdbscan,
 };
 
 /// Ergebnis eines Gruppierungslaufs.
@@ -66,6 +67,8 @@ pub enum ClusterError {
     Storage(StorageError),
     /// Das Verfahren passt nicht zur Konfiguration.
     Invalid(String),
+    /// Ein austauschbares Verfahren hat nicht geliefert oder falsch geantwortet.
+    Clustering(ClusteringError),
 }
 
 impl std::fmt::Display for ClusterError {
@@ -73,11 +76,18 @@ impl std::fmt::Display for ClusterError {
         match self {
             Self::Storage(error) => write!(f, "{error}"),
             Self::Invalid(reason) => write!(f, "{reason}"),
+            Self::Clustering(error) => write!(f, "{error}"),
         }
     }
 }
 
 impl std::error::Error for ClusterError {}
+
+impl From<ClusteringError> for ClusterError {
+    fn from(value: ClusteringError) -> Self {
+        Self::Clustering(value)
+    }
+}
 
 impl From<StorageError> for ClusterError {
     fn from(value: StorageError) -> Self {
@@ -89,6 +99,8 @@ impl From<StorageError> for ClusterError {
 pub struct ClusterService<'a> {
     store: &'a dyn ClusterStore,
     persons: Option<&'a dyn PersonStore>,
+    /// Ein austauschbares Verfahren; `None` heißt: der eingebaute Weg.
+    clusterer: Option<&'a dyn Clusterer>,
     model: &'a ModelName,
     method: Method,
     threshold: f32,
@@ -100,6 +112,7 @@ impl std::fmt::Debug for ClusterService<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ClusterService")
             .field("method", &self.method)
+            .field("clusterer", &self.clusterer.map(Clusterer::method_name))
             .field("threshold", &self.threshold)
             .field("settings", &self.settings)
             .field("hdbscan_min_faces", &self.hdbscan_min_faces)
@@ -120,6 +133,7 @@ impl<'a> ClusterService<'a> {
         Self {
             store,
             persons: None,
+            clusterer: None,
             model,
             method,
             threshold,
@@ -128,6 +142,16 @@ impl<'a> ClusterService<'a> {
             // einfache Verdrahtung, `with_hdbscan_min_faces` schaltet ihn ein.
             hdbscan_min_faces: 0,
         }
+    }
+
+    /// Lässt gruppieren statt im Kern zu rechnen.
+    ///
+    /// Das Verfahren bekommt dieselbe Anfrage, die auch der eingebaute Weg
+    /// bekommt — inklusive des Verfahrens, das die Rückfallregel ausgewählt hat.
+    #[must_use]
+    pub const fn with_clusterer(mut self, clusterer: &'a dyn Clusterer) -> Self {
+        self.clusterer = Some(clusterer);
+        self
     }
 
     /// Setzt die Mindestzahl, unter der HDBSCAN auf DBSCAN zurückfällt.
@@ -181,14 +205,7 @@ impl<'a> ClusterService<'a> {
             );
         }
 
-        let distance =
-            |left: usize, right: usize| cosine_distance(&vectors[left].1, &vectors[right].1);
-
-        let labels = match method {
-            Method::Dbscan => dbscan(vectors.len(), self.threshold, self.settings, distance),
-            Method::Hdbscan => hdbscan(vectors.len(), self.settings, distance),
-        }
-        .map_err(ClusterError::Invalid)?;
+        let (labels, method_label) = self.labels(method, &vectors)?;
 
         tracing::info!(
             faces = vectors.len(),
@@ -200,7 +217,7 @@ impl<'a> ClusterService<'a> {
 
         // Gespeichert wird das ausgeführte Verfahren. Wer später fragt, womit
         // eine Gruppe entstanden ist, bekommt die Wahrheit und nicht den Wunsch.
-        let groups = self.persist(&labels, &vectors, method)?;
+        let groups = self.persist(&labels, &vectors, &method_label)?;
 
         Ok(ClusterSummary {
             faces: u64::try_from(vectors.len()).unwrap_or(u64::MAX),
@@ -238,12 +255,51 @@ impl<'a> ClusterService<'a> {
         Ok(u64::try_from(orphans.len()).unwrap_or(u64::MAX))
     }
 
+    /// Rechnet die Gruppen — im Kern oder über ein austauschbares Verfahren.
+    ///
+    /// Die Rückgabe trägt zusätzlich den Namen, unter dem das Ergebnis
+    /// gespeichert wird: `dbscan`/`hdbscan` beim eingebauten Weg, den Namen des
+    /// Plugins sonst. Beides ist die Wahrheit über den Lauf.
+    fn labels(
+        &self,
+        method: Method,
+        vectors: &[(FaceId, Embedding)],
+    ) -> Result<(Labels, String), ClusterError> {
+        if let Some(clusterer) = self.clusterer {
+            tracing::info!(
+                plugin = %clusterer.method_name(),
+                faces = vectors.len(),
+                method = %method,
+                "gruppierung über plugin"
+            );
+            let request = ClusteringRequest {
+                method,
+                threshold: self.threshold,
+                settings: self.settings,
+                points: vectors,
+            };
+            let labels = clusterer.cluster(request)?;
+            return Ok((labels, clusterer.method_name().to_owned()));
+        }
+
+        let distance =
+            |left: usize, right: usize| cosine_distance(&vectors[left].1, &vectors[right].1);
+
+        let labels = match method {
+            Method::Dbscan => dbscan(vectors.len(), self.threshold, self.settings, distance),
+            Method::Hdbscan => hdbscan(vectors.len(), self.settings, distance),
+        }
+        .map_err(ClusterError::Invalid)?;
+
+        Ok((labels, method.to_string()))
+    }
+
     /// Schreibt die Gruppen in den Bestand und gibt sie zurück.
     fn persist(
         &self,
         labels: &Labels,
         vectors: &[(FaceId, Embedding)],
-        method: Method,
+        method: &str,
     ) -> Result<Vec<Vec<FaceId>>, ClusterError> {
         let groups: Vec<Vec<FaceId>> = labels
             .groups()
@@ -260,8 +316,7 @@ impl<'a> ClusterService<'a> {
         let mut ordered = groups.clone();
         ordered.sort_by_key(|faces| std::cmp::Reverse(faces.len()));
 
-        self.store
-            .replace_clusters(self.model, &method.to_string(), &ordered)?;
+        self.store.replace_clusters(self.model, method, &ordered)?;
         Ok(ordered)
     }
 }

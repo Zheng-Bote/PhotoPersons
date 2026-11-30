@@ -20,7 +20,8 @@ pub mod recognition;
 pub mod scan;
 
 pub use cluster::{
-    ClusterSettings, Labels, Method, cosine_distance, dbscan, effective_method, hdbscan,
+    ClusterSettings, ClusteringError, Labels, Method, cosine_distance, dbscan, effective_method,
+    hdbscan,
 };
 pub use embedding::{EMBEDDING_DIMENSIONS, Embedding, ModelName};
 pub use error::{DomainError, StorageError, VisionError};
@@ -31,9 +32,10 @@ pub use ids::{ClusterId, FaceId, PersonId, PhotoId};
 pub use person::{PersonName, StoredPerson};
 pub use photo::{PhotoPath, Sha256Digest};
 pub use ports::{
-    ClusterStore, DetectedFace, EmbeddingScope, EmbeddingStore, ExportFormatter, ExportStore,
-    FaceDetector, FaceEmbedder, FaceStore, HashOutcome, ImageFormat, ImageLoader, ImageRef,
-    PersonStore, PhotoRepository, PhotoSource, RecognitionStore, StoredCluster, UnassignedFaces,
+    ClusterStore, Clusterer, ClusteringRequest, DetectedFace, EmbeddingScope, EmbeddingStore,
+    ExportFormatter, ExportStore, FaceDetector, FaceEmbedder, FaceStore, HashOutcome, ImageFormat,
+    ImageLoader, ImageRef, PersonStore, PhotoRepository, PhotoSource, RecognitionStore,
+    StoredCluster, UnassignedFaces,
 };
 pub use recognition::{Outcome, RecognitionSettings, Reference, ReferenceScope, recognize};
 pub use scan::{ScanError, SourceFile, StoredFile};
