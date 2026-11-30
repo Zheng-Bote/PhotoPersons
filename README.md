@@ -275,6 +275,30 @@ falsch zugeordnete Person fällt niemandem auf, eine unzugeordnete schon.
 Ein Lauf fasst nur offene Gesichter an. Bereits zugeordnete bleiben unberührt. Unbekannte
 Gesichter werden nicht zu einer neuen Person — das ist `cluster` plus `assign-cluster`.
 
+**Erst proben, dann schreiben.** `recognize` ändert den Bestand, sobald es läuft. Wer das
+Werkzeug zum ersten Mal auf ein Archiv richtet oder die Schwelle nachjustiert, kann das
+vorher durchrechnen lassen:
+
+```bash
+photopersons recognize --dry-run
+```
+
+```text
+betrachtet:   1204
+zugeordnet:    871
+...
+probelauf:    ja — nichts geschrieben
+```
+
+Der Probelauf rechnet wie der echte Lauf — dieselbe Schwelle, dieselbe
+Mehrdeutigkeitsprüfung, dieselben Referenzen — und schreibt nichts. Die Zahlen sind
+deshalb vergleichbar: Ein Probelauf mit 0,68 und einer mit 0,75 zeigen, was sich ändert,
+ohne den Bestand zweimal zu verändern. Die Zeile `probelauf:` erscheint immer, auch wenn
+nichts zuzuordnen war; beim echten Lauf fehlt sie.
+
+Was er **nicht** zeigt: welche Person einem Gesicht zugeordnet würde. Das wäre ein
+Bericht mit Personennamen, und die gehören nicht auf die Standardausgabe.
+
 **Erkannte Gesichter werden nicht selbst zur Referenz** (`references = "assigned"`).
 Sonst schriebe ein Lauf das Ergebnis des vorigen fort: Im Test wurde ein im ersten Lauf
 unbekanntes Gesicht im zweiten zugeordnet, allein weil die Zuordnung aus Lauf eins zur

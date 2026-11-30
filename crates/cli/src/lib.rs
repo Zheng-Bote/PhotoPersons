@@ -79,7 +79,11 @@ pub enum Command {
     /// Gruppiert die Gesichter nach Ähnlichkeit.
     Cluster,
     /// Ordnet offene Gesichter bekannten Personen zu.
-    Recognize,
+    Recognize {
+        /// Nur rechnen: zeigt, was geschehen würde, und schreibt nichts.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Benennt eine Gruppe und macht aus ihr eine Person.
     AssignCluster {
         /// Kennung der Gruppe.
@@ -317,7 +321,7 @@ pub fn execute(cli: &Cli) -> Result<(), CliError> {
         Some(Command::Detect) => detect(&config),
         Some(Command::Embed) => embed(&config),
         Some(Command::Cluster) => cluster(&config),
-        Some(Command::Recognize) => recognize(&config),
+        Some(Command::Recognize { dry_run }) => recognize(&config, *dry_run),
         Some(Command::Export { target }) => export(&config, target),
         Some(Command::AssignCluster { cluster, name }) => assign_cluster(&config, *cluster, name),
         Some(Command::Persons) => persons(&config),
@@ -536,7 +540,7 @@ fn export(config: &Config, target: &Path) -> Result<(), CliError> {
     Ok(())
 }
 
-fn recognize(config: &Config) -> Result<(), CliError> {
+fn recognize(config: &Config, dry_run: bool) -> Result<(), CliError> {
     let model = photopersons_domain::ModelName::new(&config.models.embedding)
         .map_err(|error| CliError::Path(error.to_string()))?;
     let settings = photopersons_domain::RecognitionSettings {
@@ -552,6 +556,7 @@ fn recognize(config: &Config) -> Result<(), CliError> {
         threshold = %format_args!("{:.2}", settings.threshold),
         ambiguity_margin = %format_args!("{:.2}", settings.ambiguity_margin),
         references = %config.recognition.references,
+        dry_run,
         "erkennung startet"
     );
 
@@ -560,9 +565,12 @@ fn recognize(config: &Config) -> Result<(), CliError> {
         ReferenceScope::All => photopersons_domain::ReferenceScope::All,
     };
 
-    let summary = RecognizeService::new(&repository, &model, settings)
-        .with_scope(scope)
-        .run()?;
+    let mut service = RecognizeService::new(&repository, &model, settings).with_scope(scope);
+    if dry_run {
+        service = service.dry_run();
+    }
+
+    let summary = service.run()?;
     print_recognize_summary(&summary);
     Ok(())
 }
@@ -573,6 +581,13 @@ fn print_recognize_summary(summary: &RecognizeSummary) {
     println!("mehrdeutig:   {}", summary.ambiguous);
     println!("unbekannt:    {}", summary.unknown);
     println!("übersprungen: {}", summary.skipped);
+    // Immer eine Zeile im Probelauf, auch ohne Treffer: Sonst sähe ein Probelauf
+    // ohne Zuordnung aus wie ein echter Lauf ohne Zuordnung, und wer die Ausgabe
+    // später liest, wüsste nicht, ob geschrieben wurde. Beim echten Lauf fehlt
+    // die Zeile ganz — ein „nein", das nie etwas anderes bedeutet, trägt nichts.
+    if summary.dry_run {
+        println!("probelauf:    ja — nichts geschrieben");
+    }
 }
 
 /// Benennt eine Gruppe und macht aus ihr eine Person.
