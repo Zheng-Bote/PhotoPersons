@@ -407,6 +407,8 @@ fn requested_dbscan_is_untouched() {
 
 // clustering-fallback AC-3: Der Rückfall hinterlässt eine Spur im Log — mit
 // angefordertem und ausgeführtem Verfahren und der Zahl der Gesichter.
+// notes-path-fix AC-2: Derselbe Test deckt den Flake ab: Er war etwa jeden
+// fünften Lauf rot, weil je Aufruf ein Subscriber gesetzt und entfernt wurde.
 #[test]
 fn fallback_is_logged() {
     let model = model();
@@ -433,47 +435,83 @@ fn fallback_is_logged() {
     );
 }
 
+/// Puffer für die Log-Ausgabe der Anwendungsschicht.
+///
+/// **Einmal global gesetzt, nicht je Test.** Die naheliegende Fassung rief
+/// `with_default` je Aufruf auf; der Test `fallback_is_logged` wurde damit etwa
+/// jeden fünften Lauf rot, weil tracing beim Setzen und Entfernen eines
+/// Subscribers den Interest-Cache aller Callsites neu berechnet — und ein Ereignis,
+/// das genau in dieses Fenster fällt, verloren geht. Ein globaler Subscriber,
+/// einmal installiert, hat dieses Fenster nicht.
+///
+/// Der Preis: Ereignisse anderer Tests landen ebenfalls im Puffer. Die
+/// Behauptungen fragen nach *einer* passenden Zeile, nicht nach allen, und die
+/// Prüfungen sind eindeutig genug („hdbscan" und „dbscan" und „zurück" in einer
+/// Zeile gibt es nur beim Rückfall).
+static SINK: std::sync::OnceLock<std::sync::Arc<std::sync::Mutex<Vec<u8>>>> =
+    std::sync::OnceLock::new();
+
+/// Serialisiert das Leeren und Lesen des Puffers.
+///
+/// Ohne diese Sperre könnten zwei Tests einander die Zeilen wegnehmen; mit ihr
+/// ist jeder Abschnitt für sich lesbar. Die Ereignisse selbst laufen weiter
+/// parallel, nur das Ablesen ist geordnet.
+static READING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[derive(Clone, Default)]
+struct Buffer(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Buffer {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().expect("Sperre").extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Buffer {
+    type Writer = Self;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+/// Liefert den Puffer und setzt beim ersten Aufruf den globalen Subscriber.
+fn sink() -> Buffer {
+    SINK.get_or_init(|| {
+        let buffer = Buffer::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(buffer.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::WARN)
+            .finish();
+        // Im Testbinary setzt niemand sonst einen globalen Subscriber; schlägt
+        // es dennoch fehl, bleibt der Puffer leer, und der Test sagt das.
+        let _ = tracing::subscriber::set_global_default(subscriber);
+        buffer.0
+    });
+    Buffer(SINK.get().expect("Puffer gesetzt").clone())
+}
+
 /// Fängt die Log-Ausgabe der Anwendungsschicht auf.
 fn capture_logs(body: impl FnOnce()) -> Vec<String> {
-    use std::io::Write;
-    use std::sync::{Arc, Mutex};
+    let _guard = READING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let buffer = sink();
+    buffer.0.lock().expect("Sperre").clear();
 
-    #[derive(Clone, Default)]
-    struct Buffer(Arc<Mutex<Vec<u8>>>);
-
-    impl Write for Buffer {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().expect("Sperre").extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Buffer {
-        type Writer = Self;
-        fn make_writer(&'a self) -> Self::Writer {
-            self.clone()
-        }
-    }
-
-    let buffer = Buffer::default();
-    let sink = buffer.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_writer(sink)
-        .with_ansi(false)
-        .with_max_level(tracing::Level::WARN)
-        .finish();
-
-    tracing::subscriber::with_default(subscriber, body);
+    body();
 
     String::from_utf8_lossy(&buffer.0.lock().expect("Sperre").clone())
         .lines()
         .map(str::to_owned)
         .collect()
 }
-
 /// Ein Verfahren, das eine feste Antwort gibt und mitzählt, ob es gefragt wurde.
 struct FixedClusterer {
     answers: Vec<(FaceId, Option<u32>)>,
