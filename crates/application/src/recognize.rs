@@ -27,6 +27,11 @@ pub struct RecognizeSummary {
     pub unknown: u64,
     /// Gesichter, die nicht bewertet wurden — kein Vektor oder bereits vergeben.
     pub skipped: u64,
+    /// Ob nur gerechnet und nichts geschrieben wurde.
+    ///
+    /// Steht in der Zusammenfassung, damit ein Probelauf nicht mit einem echten
+    /// Lauf zu verwechseln ist — die Zahlen sind in beiden Fällen dieselben.
+    pub dry_run: bool,
 }
 
 impl RecognizeSummary {
@@ -66,6 +71,8 @@ pub struct RecognizeService<'a> {
     model: &'a ModelName,
     settings: RecognitionSettings,
     scope: ReferenceScope,
+    /// Rechnen, aber nicht schreiben.
+    dry_run: bool,
 }
 
 impl std::fmt::Debug for RecognizeService<'_> {
@@ -92,7 +99,19 @@ impl<'a> RecognizeService<'a> {
             // Sicher ist, was sich nicht selbst verstärkt: Nur ausdrücklich
             // benannte Gesichter zählen als Referenz.
             scope: ReferenceScope::Assigned,
+            dry_run: false,
         }
+    }
+
+    /// Rechnet den Lauf durch, ohne etwas zu schreiben.
+    ///
+    /// Die Entscheidungen entstehen wie im echten Lauf; nur der Schreibaufruf
+    /// entfällt. Das ist der Unterschied an genau einer Stelle — ein Probelauf,
+    /// der anders rechnet als der echte Lauf, wäre schlimmer als keiner.
+    #[must_use]
+    pub const fn dry_run(mut self) -> Self {
+        self.dry_run = true;
+        self
     }
 
     /// Wählt, welche Gesichter als Referenz dienen.
@@ -123,6 +142,7 @@ impl<'a> RecognizeService<'a> {
 
         let mut summary = RecognizeSummary {
             skipped: unassigned.without_embedding,
+            dry_run: self.dry_run,
             ..RecognizeSummary::default()
         };
 
@@ -133,7 +153,11 @@ impl<'a> RecognizeService<'a> {
                     reference,
                     distance,
                 } => {
-                    if self
+                    if self.dry_run {
+                        // Kein Schreibaufruf, keine Rückfrage beim Bestand: Der
+                        // Probelauf zählt, was er entschieden hat.
+                        summary.assigned += 1;
+                    } else if self
                         .store
                         .record_recognition(*face, person, reference, distance)?
                     {
@@ -179,6 +203,7 @@ impl<'a> RecognizeService<'a> {
             ambiguous = summary.ambiguous,
             unknown = summary.unknown,
             skipped = summary.skipped,
+            dry_run = summary.dry_run,
             "erkennung abgeschlossen"
         );
 

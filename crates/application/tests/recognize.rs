@@ -336,3 +336,97 @@ fn recognized_faces_are_not_references_by_default() {
     let inner = store.inner.lock().expect("Sperre");
     assert_eq!(inner.written[0].1, PersonId::new(2));
 }
+
+/// Bestand mit einer Referenz und einem passenden Prüfling.
+fn store_with_one_match() -> FakeRecognitionStore {
+    let store = FakeRecognitionStore::default();
+    {
+        let mut inner = store.inner.lock().expect("Sperre");
+        inner.references = vec![reference(1, 10, at(away(PROBE, 0.40)))];
+        inner.unassigned = vec![(FaceId::new(5), at(PROBE))];
+    }
+    store
+}
+
+// recognize-dry-run AC-1: Der Probelauf zählt dieselben Entscheidungen wie ein
+// echter Lauf und schreibt keine Zuordnung.
+#[test]
+fn dry_run_counts_like_a_real_run_without_writing() {
+    let dry_store = store_with_one_match();
+    let real_store = store_with_one_match();
+    let model = model();
+
+    let dry = RecognizeService::new(&dry_store, &model, RecognitionSettings::default())
+        .dry_run()
+        .run()
+        .expect("Probelauf");
+    let real = RecognizeService::new(&real_store, &model, RecognitionSettings::default())
+        .run()
+        .expect("echter Lauf");
+
+    assert_eq!(dry.examined, real.examined, "betrachtet");
+    assert_eq!(dry.assigned, real.assigned, "zugeordnet");
+    assert_eq!(dry.ambiguous, real.ambiguous, "mehrdeutig");
+    assert_eq!(dry.unknown, real.unknown, "unbekannt");
+    assert_eq!(dry.skipped, real.skipped, "übersprungen");
+    assert!(dry.is_consistent());
+
+    assert_eq!(
+        dry_store.inner.lock().expect("Sperre").written.len(),
+        0,
+        "der Probelauf hat geschrieben"
+    );
+    assert_eq!(
+        real_store.inner.lock().expect("Sperre").written.len(),
+        1,
+        "der echte Lauf hat nicht geschrieben"
+    );
+}
+
+// recognize-dry-run AC-2: Die Zusammenfassung kennzeichnet den Probelauf — auch
+// wenn nichts zuzuordnen war. Ein leerer Bestand ist der Fall, in dem sich
+// Probelauf und echter Lauf am leichtesten verwechseln lassen.
+#[test]
+fn dry_run_is_marked_in_the_summary() {
+    let store = FakeRecognitionStore::default();
+    let model = model();
+
+    let dry = RecognizeService::new(&store, &model, RecognitionSettings::default())
+        .dry_run()
+        .run()
+        .expect("Probelauf");
+    let real = RecognizeService::new(&store, &model, RecognitionSettings::default())
+        .run()
+        .expect("echter Lauf");
+
+    assert!(dry.dry_run, "Probelauf nicht gekennzeichnet");
+    assert!(!real.dry_run, "echter Lauf als Probelauf gekennzeichnet");
+    assert_eq!(dry.examined, 0);
+    assert_eq!(real.examined, 0);
+}
+
+// recognize-dry-run AC-3: Nach einem Probelauf findet ein echter Lauf dieselben
+// offenen Gesichter vor und ordnet sie zu — der Probelauf hat den Bestand nicht
+// verändert.
+#[test]
+fn real_run_after_dry_run_still_assigns() {
+    let store = store_with_one_match();
+    let model = model();
+
+    let dry = RecognizeService::new(&store, &model, RecognitionSettings::default())
+        .dry_run()
+        .run()
+        .expect("Probelauf");
+    assert_eq!(dry.assigned, 1);
+    assert_eq!(store.inner.lock().expect("Sperre").written.len(), 0);
+
+    let real = RecognizeService::new(&store, &model, RecognitionSettings::default())
+        .run()
+        .expect("echter Lauf");
+
+    assert_eq!(
+        real.assigned, 1,
+        "der echte Lauf ordnet nach dem Probelauf zu"
+    );
+    assert_eq!(store.inner.lock().expect("Sperre").written.len(), 1);
+}

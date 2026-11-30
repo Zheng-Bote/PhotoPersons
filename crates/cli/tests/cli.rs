@@ -452,3 +452,30 @@ fn missing_clustering_plugin_names_the_path() {
     let message = stderr(&output);
     assert!(message.contains("/gibt/es/nicht/cluster.wasm"), "{message}");
 }
+
+// recognize-dry-run AC-2: Der Probelauf wird in der Ausgabe angekündigt — und der
+// echte Lauf trägt die Zeile nicht. Beide Richtungen, sonst wäre nur die halbe
+// Zusage geprüft: Ein Wort, das immer erscheint, kennzeichnet nichts.
+#[test]
+fn dry_run_is_announced() {
+    let (_directory, config) = empty_bestand();
+
+    let dry = run(&["--config", &config, "recognize", "--dry-run"]);
+    assert!(dry.status.success(), "{}", stderr(&dry));
+    let text = stdout(&dry);
+    assert!(
+        text.contains("probelauf:"),
+        "Probelauf nicht angekündigt: {text}"
+    );
+    assert!(text.contains("nichts geschrieben"), "{text}");
+    // Auch ohne einen einzigen Treffer steht die Zeile da.
+    assert!(text.contains("zugeordnet:   0"), "{text}");
+
+    let real = run(&["--config", &config, "recognize"]);
+    assert!(real.status.success(), "{}", stderr(&real));
+    let text = stdout(&real);
+    assert!(
+        !text.contains("probelauf:"),
+        "der echte Lauf behauptet einen Probelauf: {text}"
+    );
+}
