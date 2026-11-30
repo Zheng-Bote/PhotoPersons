@@ -416,11 +416,15 @@ fn release_workflow_runs_on_tag_and_publishes() {
 
 // Die Release-Notes stehen im Repo (`docs/notes/release-<version>.md`) und
 // werden beim Tag aus der Datei genommen, nicht aus der Commit-Liste. Ohne
-// diesen Test fällt es erst beim naechsten Tag auf — und dann ist der Text
-// schon veroeffentlicht.
+// diesen Test fällt es erst beim nächsten Tag auf — und dann ist der Text
+// schon veröffentlicht.
 //
 // Geprüft wird wieder die Datei als Text, aus demselben Grund wie oben: Ein
-// YAML-Parser waere eine Abhängigkeit für eine Handvoll Zeilen.
+// YAML-Parser wäre eine Abhängigkeit für eine Handvoll Zeilen.
+//
+// release-zero-one-three AC-3: Derselbe Test prüft, dass zu jedem Release im
+// Repo eine Notizdatei existiert, die nicht leer ist und ihre Version nennt —
+// genau die Zusage, die der Workflow seit #60 nutzt.
 #[test]
 fn release_workflow_prefers_the_notes_in_the_repository() {
     let path = workspace_root().join(".github/workflows/release.yml");
