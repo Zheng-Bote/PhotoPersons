@@ -56,6 +56,33 @@ kopiert, sobald es einen gibt.
 
 ## Bauen und prüfen
 
+Unter **macOS** genügt ein Aufruf. Er baut das Release-Binary, lädt die Modelle
+in `models/` und prüft ihre Prüfsumme:
+
+```bash
+make                 # bauen + Modelle
+make models          # nur Modelle (vorhandene werden geprüft, nicht neu geladen)
+make models-verify   # nur prüfen, nichts laden
+make check           # fmt, clippy, alle Tests
+make run ARGS="detect"   # Binary mit photopersons.toml starten
+make build BACKEND=cpu   # ohne CoreML bauen, wie es der Release-Workflow tut
+```
+
+`make` erkennt `arm64` und `x86_64`; die Modelle sind architekturunabhängig,
+nur das Cargo-Ziel hängt an der CPU. **Linux** ist im Makefile vorbereitet,
+aber noch nicht angebunden — dort baut weiterhin `cargo build --release`.
+
+**CoreML ist der Standard auf macOS** (`BACKEND=metal`). GPU-Backends sind
+Cargo-Features, also eine Entscheidung beim Bauen (ADR 0001): `make` baut mit
+`photopersons-adapter-vision/coreml`. Auf acht Fotos gemessen: 1,94 s gegen
+2,85 s auf der CPU, gleiche Treffer und gleiche Zuversicht. Die Artefakte am
+Release sind **ohne** CoreML gebaut; wer gleiche Zahlen will, nimmt
+`BACKEND=cpu`. `inference.backend = "auto"` wählt automatisch, was der Bau
+enthält — `metal` zu verlangen, ohne es gebaut zu haben, ist ein Fehler mit
+Hinweis, kein stiller Rückfall.
+
+Der von Hand verstreute Weg, den `make` zusammenfasst:
+
 ```bash
 cargo build --workspace
 cargo test --workspace --all-targets
@@ -66,6 +93,20 @@ cargo fmt --all -- --check
 Voraussetzung ist Rust 1.85 oder neuer (Edition 2024). Unter macOS braucht es
 **macOS 13.4 oder neuer**: Die vorgebaute ONNX Runtime verlangt diese
 Mindestversion, `.cargo/config.toml` setzt sie.
+
+### Standard-Konfiguration
+
+[`photopersons.toml`](photopersons.toml) liegt im Repo und verbindet die Teile:
+Datenbank unter `data/`, Modelle unter `models/`, sonst die Voreinstellungen.
+Ohne `--config` liest das Programm **keine** Datei, sondern nur die eingebauten
+Defaults — der Aufruf lautet also immer:
+
+```bash
+photopersons --config photopersons.toml scan ~/Bilder
+```
+
+Die Pfade darin gelten relativ zum Arbeitsverzeichnis, nicht zur
+Konfigurationsdatei.
 
 Ein eigenes Paket baut `tools/package.sh` — dasselbe Werkzeug, das der
 Release-Workflow benutzt:
@@ -411,6 +452,52 @@ muss als ONNX-Datei vorliegen; die Pfade stehen in `models.detector` und
 den erwarteten Pfad nennt. Herkunft und Lizenz der Gewichte stehen in
 [`NOTICE`](NOTICE).
 
+### Herunterladen
+
+`make models` lädt beide Dateien nach `models/` und prüft sie gegen die
+Prüfsumme unten. Von Hand geht es genauso:
+
+```bash
+mkdir -p models
+curl -fL -o models/retinaface_r50.onnx \
+  https://huggingface.co/nakamura196/retinaface-r50-onnx/resolve/main/retinaface_r50.onnx
+curl -fL -o models/arcfaceresnet100-8.onnx \
+  https://huggingface.co/onnxmodelzoo/arcfaceresnet100-8/resolve/main/arcfaceresnet100-8.onnx
+```
+
+| Rolle | Datei | Größe | SHA-256 |
+|---|---|---|---|
+| Detektor | `retinaface_r50.onnx` | 104 MiB | `ea3f7d12894980d52d3fd7f3f5cab463d48e9cfbcc06f40616bdeeab3e3f31d1` |
+| Embedding | `arcfaceresnet100-8.onnx` | 249 MiB | `f3a6bc281e72f88862f5748b53be3d76b3b48f8f1ab1f4a537941bdc4e1b01da` |
+
+Prüfen:
+
+```bash
+shasum -a 256 models/*.onnx     # macOS
+sha256sum models/*.onnx         # Linux
+```
+
+**Herkunft und Lizenz.** Der Detektor ist ein ONNX-Export der Referenzfamilie
+[`biubug6/Pytorch_Retinaface`](https://github.com/biubug6/Pytorch_Retinaface)
+(ResNet50, MIT), veröffentlicht als
+[`nakamura196/retinaface-r50-onnx`](https://huggingface.co/nakamura196/retinaface-r50-onnx).
+Eingabe `[1,3,H,W]` BGR mit Mittelwert 104/117/123, Ausgaben `loc`, `conf`
+(Softmax) und `landms` — das passt zu den Voreinstellungen in `[detector]`.
+Das Embedding-Modell ist LResNet100E-IR aus dem
+[ONNX Model Zoo](https://huggingface.co/onnxmodelzoo/arcfaceresnet100-8)
+(Apache-2.0), Eingabe `[1,3,112,112]`, Ausgabe 512 Werte.
+
+**Was hier geprüft wurde und was nicht.** Beide Dateien laden mit diesem
+Stand und laufen auf Apple Silicon über CoreML; `scan` → `detect` → `embed` →
+`cluster` lief auf einem echten Foto durch (ein Gesicht, Zuversicht 0,9983,
+ein 512er-Vektor). Nicht gemessen: Trefferquote über einen Bestand, Laufzeit,
+und ob diese Gewichte die beste Wahl sind. Ein Modell aus einer anderen Linie
+braucht andere Werte in `[detector]`, aber keinen anderen Code — siehe
+`confidence` und `channel_order` unten.
+
+**Pflicht bei Weitergabe:** Wer ein Modell einsetzt oder weitergibt, prüft
+dessen Lizenz selbst. Diese README nennt nur, was belegt ist.
+
 **Bauen braucht Netz.** ONNX Runtime wird beim Bauen nachgeladen; ohne Netz
 schlägt `cargo build` fehl (siehe `docs/adr/0001`).
 
@@ -425,8 +512,11 @@ es ausdrücklich.
 
 ## Konfiguration
 
-TOML, standardmäßig `photopersons.toml` im Arbeitsverzeichnis. Alle Abschnitte
-sind optional; fehlende Werte kommen aus sicheren Defaults.
+TOML, per `--config <pfad>` übergeben. Alle Abschnitte sind optional; fehlende
+Werte kommen aus sicheren Defaults. Ohne `--config` gilt ausschließlich das
+Eingebaute — es wird keine Datei gesucht, auch keine `photopersons.toml` im
+Arbeitsverzeichnis. Der Hilfetext von `--config` sagt es, die Pfade in
+[`photopersons.toml`](photopersons.toml) sind der vorgesehene Ausgangspunkt.
 
 ```toml
 [database]
