@@ -2,6 +2,8 @@
 # Fotos von Personen gehören nicht ins Repository (constitution.md, Security 8).
 data/
 Examples/
+# Modelle werden geladen, nicht versioniert (`make models`).
+/models/
 
 # Die Standard-Datenbank entsteht im Arbeitsverzeichnis (Default: photopersons.db)
 # und enthält Embeddings — biometrische Daten (Security 2). Nur der Wurzelpfad:

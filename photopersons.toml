@@ -1,0 +1,68 @@
+# Standard-Konfiguration für PhotoPersons.
+#
+# Aufruf: photopersons --config photopersons.toml <befehl>
+# oder:   make run ARGS="detect"
+#
+# Die Pfade gelten relativ zum Arbeitsverzeichnis, nicht zur Konfigurationsdatei.
+# Wer aus einem anderen Verzeichnis startet, schreibt hier absolute Pfade.
+#
+# Die Modelle lädt `make models`; sie liegen nicht im Repository
+# (constitution.md, Security 8).
+
+[database]
+path = "data/photopersons.db"
+
+[models]
+# RetinaFace ResNet50, Export der Referenzfamilie biubug6/Pytorch_Retinaface (MIT).
+detector = "models/retinaface_r50.onnx"
+# ArcFace LResNet100E-IR aus dem ONNX Model Zoo (Apache-2.0).
+embedding = "models/arcfaceresnet100-8.onnx"
+
+[inference]
+# auto | cpu | metal | cuda | rocm | openvino — metal verlangt den CoreML-Bau.
+backend = "auto"
+
+[metadata]
+# EXIF bleibt aus; es ist nie Voraussetzung für Erkennung oder Zuordnung.
+enable_exif = false
+
+[clustering]
+method = "hdbscan"        # hdbscan | dbscan
+threshold = 0.45          # Kosinusabstand; nur bei dbscan als Radius
+min_points = 3
+min_cluster_size = 3
+hdbscan_min_faces = 200   # darunter läuft dbscan; 0 = kein Rückfall
+
+[recognition]
+threshold = 0.68          # Kosinusabstand, bis zu dem zugeordnet wird
+ambiguity_margin = 0.02   # Mindestabstand zur zweiten Person; 0 = immer entscheiden
+references = "assigned"   # assigned = nur benannte Gesichter; all = auch erkannte
+
+[plugins]
+export = ""               # Pfad zu einer Ausgabe-Komponente; leer = JSON
+clustering = ""           # Pfad zu einer Gruppierungs-Komponente; leer = Kern
+fuel = 100000000          # Rechenzeitgrenze je Aufruf
+memory_mb = 64            # Speicher des Gasts
+
+[embedding]
+size = 112
+mean = [127.5, 127.5, 127.5]   # ArcFace-Referenz
+std = [127.5, 127.5, 127.5]
+dimensions = 512
+
+[detector]
+# Die Werte beschreiben die Referenzfamilie; ein anderes Modell braucht andere,
+# aber keinen anderen Code. confidence und channel_order verfälschen die Zahlen
+# still, wenn sie nicht zum Export passen — siehe README.
+size = 640
+mean = [104.0, 117.0, 123.0]  # in der Reihenfolge von channel_order
+std = [1.0, 1.0, 1.0]
+score_threshold = 0.5
+nms_iou = 0.4
+max_faces = 750
+strides = [8, 16, 32]
+min_sizes = [[16.0, 32.0], [64.0, 128.0], [256.0, 512.0]]
+aspect_ratios = [1.0]
+variance = [0.1, 0.2]
+confidence = "softmax"    # softmax | logits
+channel_order = "bgr"     # rgb | bgr

@@ -67,6 +67,21 @@ Linien mit unterschiedlichen Bedingungen:
 Für ArcFace gilt dieselbe Frage; sie entscheidet sich beim Feature
 `face-embedding`.
 
+### Die Modelle, die `make models` lädt
+
+Diese beiden Dateien sind die Vorgabe in `photopersons.toml` und im Makefile.
+Sie werden **nicht** mitgeliefert; `make models` lädt sie von Hugging Face und
+prüft die SHA-256-Summe gegen den Wert im Makefile.
+
+| Datei | Gewicht, Herkunft | Lizenz und Pflicht |
+|---|---|---|
+| `retinaface_r50.onnx` | RetinaFace ResNet50, trainiert auf WIDER FACE; Export von [`biubug6/Pytorch_Retinaface`](https://github.com/biubug6/Pytorch_Retinaface), veröffentlicht als [`nakamura196/retinaface-r50-onnx`](https://huggingface.co/nakamura196/retinaface-r50-onnx) | MIT. Beim Weitergeben ist der Copyright-Hinweis der Gewichte mitzuliefern. |
+| `arcfaceresnet100-8.onnx` | ArcFace LResNet100E-IR aus dem [ONNX Model Zoo](https://huggingface.co/onnxmodelzoo/arcfaceresnet100-8) | Apache-2.0. Beim Weitergeben sind Lizenz und `NOTICE` des Model Zoo mitzuliefern. |
+
+Beide Lizenzen erlauben die Nutzung; sie unterscheiden sich in den Pflichten
+bei der Weitergabe. Wer ein anderes Modell einsetzt, prüft dessen Bedingungen
+selbst — dieses Projekt sagt dazu nichts.
+
 ### Annahmen über ein Modell
 
 Die Voreinstellungen in `[detector]` beschreiben die Referenzfamilie
