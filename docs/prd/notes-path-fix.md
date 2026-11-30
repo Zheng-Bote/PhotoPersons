@@ -1,6 +1,6 @@
 ---
 feature: notes-path-fix
-status: draft
+status: accepted
 archive-after:
 touches:
   - .github/workflows/release.yml

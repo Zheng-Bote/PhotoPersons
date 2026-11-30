@@ -1,6 +1,6 @@
 ---
 feature: recognize-dry-run
-status: draft
+status: accepted
 archive-after:
 touches:
   - crates/application/**
