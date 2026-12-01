@@ -9,6 +9,11 @@ repository.workspace = true
 
 [dependencies]
 photopersons-domain.workspace = true
+# Der Embedding-Host schneidet den Ausschnitt selbst zu — mit demselben Code,
+# den auch der eingebaute Weg benutzt. Eine zweite Umsetzung der Ausrichtung
+# ergäbe Vektoren, die sich je nach Adapter unterscheiden
+# (`docs/design/embedding-plugin.md`).
+photopersons-adapter-vision.workspace = true
 wasmtime.workspace = true
 wasmtime-wasi.workspace = true
 

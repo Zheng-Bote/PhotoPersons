@@ -1,0 +1,52 @@
+// Die Schnittstelle zwischen Kern und Embedding-Plugins.
+//
+// Ein Plugin bekommt einen ausgerichteten Ausschnitt als Werte und gibt einen
+// Vektor zurück. Es bekommt kein Bild, keinen Pfad, keinen Bestand: Dekodieren
+// und Ausrichten sind Geometrie des Kerns, und ein zweites Exemplar davon in
+// jedem Plugin ergäbe Vektoren, die sich je nach Plugin unterscheiden
+// (`docs/design/embedding-plugin.md`).
+//
+// Was das Plugin sieht, ist ein Gesicht — biometrisches Material. Es bleibt im
+// Prozess und auf dem Gerät, aber ein fremdes Plugin liest es. Das ist der
+// Preis der Kategorie und steht im README, nicht nur im PRD.
+package photopersons:embedder@0.1.0;
+
+interface types {
+  /// Was der Kern dem Plugin beim Laden mitteilt.
+  ///
+  /// Mittelwert und Streuung fehlen bewusst: Wie ein Modell seine Eingabe
+  /// normalisiert, weiß das Modell, nicht der Kern. Der Kern liefert Rohbytes.
+  record settings {
+    /// Kantenlänge des quadratischen Ausschnitts in Pixeln.
+    size: u32,
+    /// Dimension, die der Kern erwartet.
+    dimensions: u32,
+  }
+}
+
+world embedder {
+  use types.{settings};
+
+  /// Lädt die Gewichte und prüft, dass sie zum Auftrag passen.
+  ///
+  /// `model` sind die Bytes der konfigurierten Modelldatei; sie dürfen leer
+  /// sein, wenn das Plugin keine braucht. Zurück kommt die Dimension, die das
+  /// Modell tatsächlich erzeugt — der Host vergleicht sie mit
+  /// `settings.dimensions` und bricht bei Abweichung ab, statt later einen
+  /// Vektor falscher Länge zu speichern.
+  ///
+  /// Wird `load` nie aufgerufen oder scheitert es, gilt das Plugin als nicht
+  /// bereit; der Lauf endet mit einem Fehler beim Start, nicht je Gesicht.
+  export load: func(model: list<u8>, settings: settings) -> result<u32, string>;
+
+  /// Rechnet aus einem ausgerichteten Ausschnitt einen Vektor.
+  ///
+  /// `crop` ist RGB, 8 Bit je Kanal, zeilenweise von oben nach unten,
+  /// `size × size` Pixel — also `size × size × 3` Bytes. Ein Fehler ist ein
+  /// Text, den der Nutzer sieht.
+  ///
+  /// Die Rückgabe wird vom Host auf Länge eins normalisiert; ein Plugin darf
+  /// also normiert oder unnormiert antworten. Die Form wird geprüft, nicht
+  /// geglaubt: falsche Dimension, `NaN` oder ein Nullvektor brechen den Lauf ab.
+  export embed: func(crop: list<u8>) -> result<list<f32>, string>;
+}

@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use photopersons_adapter_persistence::InMemoryPhotoRepository;
-use photopersons_adapter_plugin::{WasmClusterer, WasmFormatter};
+use photopersons_adapter_plugin::{EmbedSettings, WasmClusterer, WasmEmbedder, WasmFormatter};
 use photopersons_adapter_scan::FsPhotoSource;
 use photopersons_adapter_sqlite::SqlitePhotoRepository;
 use photopersons_adapter_vision::{
@@ -427,23 +427,86 @@ fn detector_settings(config: &Config) -> Result<DetectorSettings, CliError> {
 
 /// Berechnet Embeddings für alle Gesichter ohne Vektor.
 fn embed(config: &Config) -> Result<(), CliError> {
-    let settings = EmbedderSettings {
-        size: config.embedding.size,
-        mean: config.embedding.mean,
-        std: config.embedding.std,
-        dimensions: config.embedding.dimensions,
-        backend: Requested::parse(&config.inference.backend.to_string())?,
-    };
-    let embedder = ArcFaceEmbedder::load(&config.models.embedding, settings)?;
-    tracing::info!(
-        model = embedder.model_name().as_str(),
-        backend = %embedder.backend(),
-        "embedding-modell bereit"
-    );
+    let embedder = select_embedder(config)?;
+    run_embed(config, embedder.as_ref())
+}
 
+/// Wählt das Embedding-Verfahren: Komponente, wenn eine konfiguriert ist,
+/// sonst das eingebaute ArcFace.
+///
+/// Öffentlich, damit die Wahl prüfbar ist: Sie ist der Unterschied zwischen
+/// „das Plugin läuft" und „das Plugin wird ignoriert", und beides sieht im
+/// Protokoll gleich aus, wenn niemand es prüft.
+///
+/// # Errors
+///
+/// Liefert [`CliError::Plugin`], wenn die Komponente nicht lädt,
+/// [`CliError::Vision`], wenn das eingebaute Modell fehlt, und
+/// [`CliError::Storage`], wenn die Gewichte der Komponente nicht lesbar sind.
+pub fn select_embedder(config: &Config) -> Result<Box<dyn FaceEmbedder>, CliError> {
+    // Zwei Wege, ein Port: Der eingebaute Adapter und der Plugin-Adapter
+    // erfüllen dasselbe `FaceEmbedder`. Was danach kommt, weiß nicht, welcher
+    // von beiden gerechnet hat.
+    if config.plugins.embedding.trim().is_empty() {
+        let settings = EmbedderSettings {
+            size: config.embedding.size,
+            mean: config.embedding.mean,
+            std: config.embedding.std,
+            dimensions: config.embedding.dimensions,
+            backend: Requested::parse(&config.inference.backend.to_string())?,
+        };
+        let embedder = ArcFaceEmbedder::load(&config.models.embedding, settings)?;
+        tracing::info!(
+            model = embedder.model_name().as_str(),
+            backend = %embedder.backend(),
+            "embedding-modell bereit"
+        );
+        Ok(Box::new(embedder))
+    } else {
+        let path = Path::new(&config.plugins.embedding);
+        let (weights, label) = if config.plugins.embedding_model.trim().is_empty() {
+            (Vec::new(), String::new())
+        } else {
+            let model_path = Path::new(&config.plugins.embedding_model);
+            let bytes = std::fs::read(model_path).map_err(|error| {
+                CliError::Plugin(photopersons_adapter_plugin::PluginError::Unreadable {
+                    path: model_path.to_path_buf(),
+                    reason: error.to_string(),
+                })
+            })?;
+            let label = model_path
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            (bytes, label)
+        };
+
+        let embedder = WasmEmbedder::load(
+            path,
+            &weights,
+            &label,
+            EmbedSettings {
+                size: config.embedding.size,
+                dimensions: config.embedding.dimensions,
+                fuel: config.plugins.fuel,
+                memory_bytes: usize::try_from(config.plugins.memory_mb.saturating_mul(1024 * 1024))
+                    .unwrap_or(usize::MAX),
+            },
+        )?;
+        tracing::info!(
+            model = embedder.model_name().as_str(),
+            plugin = %embedder.path().display(),
+            "embedding-plugin bereit"
+        );
+        Ok(Box::new(embedder))
+    }
+}
+
+/// Führt den Lauf mit dem gewählten Embedding-Verfahren aus.
+fn run_embed(config: &Config, embedder: &dyn FaceEmbedder) -> Result<(), CliError> {
     let repository = SqlitePhotoRepository::open(&config.database.path)?;
     let loader = FsPhotoSource::new();
-    let summary = EmbedService::new(&embedder, &repository, &loader).run()?;
+    let summary = EmbedService::new(embedder, &repository, &loader).run()?;
     print_embed_summary(&summary);
     Ok(())
 }

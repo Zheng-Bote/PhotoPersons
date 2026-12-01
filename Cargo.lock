@@ -1703,6 +1703,7 @@ dependencies = [
 name = "photopersons-adapter-plugin"
 version = "0.1.3"
 dependencies = [
+ "photopersons-adapter-vision",
  "photopersons-domain",
  "tempfile",
  "wasmtime",

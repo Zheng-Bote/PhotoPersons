@@ -1,0 +1,15 @@
+# Eigenes Crate außerhalb des Workspace: `cargo test` im Hauptprojekt soll nicht
+# versuchen, dieses Plugin für wasm32-wasip2 zu bauen.
+[workspace]
+
+[package]
+name = "photopersons-plugin-embed-demo"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = "0.63"

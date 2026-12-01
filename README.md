@@ -485,6 +485,51 @@ Gesicht fehlt, doppelt oder unbekannt ist — statt eine Lücke still zu schlie�
 Ein Beispiel liegt unter [`plugins/cluster-demo/`](plugins/README.md); die
 Schnittstelle steht in [`wit/clusterer.wit`](wit/clusterer.wit).
 
+### Embedding-Plugins
+
+Das Verfahren, das aus einem Gesicht einen Vektor macht, lässt sich ebenfalls
+austauschen. Der Kern dekodiert das Foto und richtet den Ausschnitt an; der Gast
+bekommt 112 × 112 Pixel als RGB-Bytes und gibt 512 Werte zurück.
+
+```toml
+[plugins]
+embedding = "/pfad/zu/embed-demo.wasm"        # leer = eingebautes ArcFace
+embedding_model = "/pfad/zu/gewichten.onnx"   # optional, für den Gast
+memory_mb = 2048                              # ein Modell braucht Platz
+```
+
+**Ausrichtung bleibt im Kern.** Das ist die wichtigste Eigenschaft der
+Schnittstelle: Gäbe man dem Gast das Rohbild, müsste er die Landmarken selbst auf
+die Vorlage abbilden — und zwei Umsetzungen derselben Geometrie ergeben Vektoren,
+die sich unterscheiden, ohne dass es auffällt. So sieht jedes Plugin denselben
+Ausschnitt, den auch das eingebaute Verfahren sieht.
+
+**Der Preis ist gemessen, nicht geschätzt.** Ein Gast, der die Gewichte selbst
+ausführt, ist deutlich langsamer als der Kern:
+
+| Variante | ms je Gesicht | Speicher |
+|---|---|---|
+| eingebaut, CoreML | 75,6 | — |
+| eingebaut, CPU | 137,4 | — |
+| tract im Gast (SIMD) | ~845 | > 1 GB |
+
+Der Vektor selbst stimmt: derselbe Ausschnitt ergibt denselben Vektor wie im Kern
+(Kosinusabstand −3 · 10⁻⁷). Die Kategorie tauscht Bequemlichkeit gegen
+Austauschbarkeit — wer sie einschaltet, tut das für ein anderes Modell, nicht für
+Tempo.
+
+**Achtung beim Speicher:** Die Vorgabe `memory_mb = 64` reicht für keinen Gast mit
+Modell. Wer sie anhebt, hebt sie für **alle** Plugin-Kategorien an — die Grenze
+gilt je Gast, nicht je Kategorie. Ein Gast, der sie reißt, wird abgebrochen; die
+Meldung nennt Plugin und Limit.
+
+**Was der Gast sieht:** einen Ausschnitt eines Gesichts — biometrisches Material.
+Es bleibt im Prozess und auf dem Gerät, aber ein fremdes Plugin liest es. Ohne
+Eintrag in `[plugins]` passiert nichts davon.
+
+Ein Prüfplugin liegt unter [`plugins/embed-demo/`](plugins/README.md); die
+Schnittstelle steht in [`wit/embedder.wit`](wit/embedder.wit).
+
 ## Modelle
 
 **Ein Modell wird nicht mitgeliefert** — weder im Repository noch im Paket. Es

@@ -18,9 +18,11 @@
 
 use std::path::{Path, PathBuf};
 
+use photopersons_adapter_vision::{Similarity, crop_aligned, decode};
 use photopersons_domain::{
-    Clusterer, ClusteringError, ClusteringRequest, EMBEDDING_DIMENSIONS, ExportDocument,
-    ExportFormatter, ExportPerson, ExportPhoto, FaceId, FormatError, Labels, Method,
+    Clusterer, ClusteringError, ClusteringRequest, DetectedFace, EMBEDDING_DIMENSIONS, Embedding,
+    ExportDocument, ExportFormatter, ExportPerson, ExportPhoto, FaceEmbedder, FaceId, FormatError,
+    ImageRef, Labels, Method, ModelName, VisionError,
 };
 use wasmtime::component::{Component, Linker};
 use wasmtime::{Config as WasmConfig, Engine, Store, StoreLimits, StoreLimitsBuilder};
@@ -46,11 +48,25 @@ mod cluster_wit {
 
 use cluster_wit::photopersons::clusterer::types as cluster_types;
 
+mod embed_wit {
+    wasmtime::component::bindgen!({
+        path: "../../wit/embedder.wit",
+        world: "embedder",
+    });
+}
+
+use embed_wit::photopersons::embedder::types as embed_types;
+
 /// Die ABI der Gruppierungs-Kategorie.
 ///
 /// Eine eigene Version neben `photopersons:formatter@0.1.0`: Zwei Kategorien
 /// dürfen sich einzeln weiterentwickeln.
 pub const CLUSTERING_ABI: &str = "photopersons:clusterer@0.1.0";
+
+/// Die ABI der Embedding-Kategorie.
+///
+/// Dritte eigene Version: Jede Kategorie entwickelt sich einzeln weiter.
+pub const EMBEDDING_ABI: &str = "photopersons:embedder@0.1.0";
 
 /// Die ABI, die dieser Host spricht.
 pub const ABI: &str = "photopersons:formatter@0.1.0";
@@ -91,6 +107,17 @@ pub enum PluginError {
         /// Was der Übersetzer gesagt hat.
         reason: String,
     },
+    /// Die Komponente ist geladen, aber nicht bereit.
+    ///
+    /// `load` im Gast ist gescheitert — Gewichte unlesbar, Modell passt nicht
+    /// zur erwarteten Dimension. Das ist ein Fehler beim Start, nicht je
+    /// Gesicht: Ein Gast ohne Modell würde jeden Aufruf erneut scheitern lassen.
+    NotReady {
+        /// Der Pfad.
+        path: PathBuf,
+        /// Was der Gast gesagt hat.
+        reason: String,
+    },
     /// Die Komponente spricht eine andere Schnittstelle als erwartet.
     ForeignInterface {
         /// Der Pfad.
@@ -118,6 +145,11 @@ impl std::fmt::Display for PluginError {
             Self::NotAComponent { path, reason } => write!(
                 f,
                 "{} ist keine WebAssembly-Komponente: {reason}",
+                path.display()
+            ),
+            Self::NotReady { path, reason } => write!(
+                f,
+                "Das Plugin {} ist nicht bereit: {reason}",
                 path.display()
             ),
             Self::ForeignInterface {
@@ -663,5 +695,271 @@ impl Clusterer for WasmClusterer {
             ))),
             Err(trap) => Err(self.classify(&store, &trap.to_string())),
         }
+    }
+}
+
+/// Ein geladenes Embedding-Plugin samt Modell.
+///
+/// **Anders als Formatter und Gruppierung hält dieser Adapter Zustand.** Die
+/// Gewichte eines Modells sind hunderte Megabyte; sie je Aufruf zu laden wäre
+/// kein Plugin, sondern ein Bremsklotz. Der Gast wird deshalb einmal
+/// instanziiert und behält seine Sandbox — mit denselben Grenzen, aber über die
+/// Lebensdauer des Adapters.
+struct Ready {
+    store: Store<State>,
+    instance: embed_wit::Embedder,
+}
+
+/// Ein Embedding-Verfahren als Komponente.
+///
+/// Erfüllt denselben Port wie [`ArcFaceEmbedder`]: Dekodieren und Ausrichten
+/// bleiben hier, nur die Rechnung wandert in den Gast.
+///
+/// [`ArcFaceEmbedder`]: photopersons_adapter_vision::ArcFaceEmbedder
+pub struct WasmEmbedder {
+    path: PathBuf,
+    model: ModelName,
+    size: u32,
+    dimensions: usize,
+    fuel: u64,
+    memory_bytes: usize,
+    ready: std::sync::Mutex<Ready>,
+}
+
+impl std::fmt::Debug for WasmEmbedder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WasmEmbedder")
+            .field("path", &self.path)
+            .field("model", &self.model)
+            .field("size", &self.size)
+            .field("dimensions", &self.dimensions)
+            .field("fuel", &self.fuel)
+            .field("memory_bytes", &self.memory_bytes)
+            .finish_non_exhaustive()
+    }
+}
+
+impl WasmEmbedder {
+    /// Lädt eine Komponente und übergibt ihr die Gewichte.
+    ///
+    /// `model_bytes` darf leer sein, wenn das Plugin keine Gewichte braucht.
+    /// Zurückgemeldete Dimension und `dimensions` müssen übereinstimmen; sonst
+    /// bricht das Laden ab, statt später einen Vektor falscher Länge zu
+    /// erzeugen (AC-7: ein Fehler beim Start, nicht je Gesicht).
+    ///
+    /// # Errors
+    ///
+    /// Liefert [`PluginError::Unreadable`], wenn die Datei fehlt,
+    /// [`PluginError::NotAComponent`], wenn sie keine Komponente ist,
+    /// [`PluginError::ForeignInterface`], wenn sie die Embedding-Schnittstelle
+    /// nicht anbietet, und [`PluginError::NotReady`], wenn `load` im Gast
+    /// scheitert.
+    pub fn load(
+        path: impl AsRef<Path>,
+        model_bytes: &[u8],
+        model_label: &str,
+        settings: EmbedSettings,
+    ) -> Result<Self, PluginError> {
+        let path = path.as_ref().to_path_buf();
+        let engine = engine().map_err(|reason| PluginError::NotAComponent {
+            path: path.clone(),
+            reason,
+        })?;
+        let bytes = std::fs::read(&path).map_err(|error| PluginError::Unreadable {
+            path: path.clone(),
+            reason: error.to_string(),
+        })?;
+        let component =
+            Component::new(&engine, &bytes).map_err(|error| PluginError::NotAComponent {
+                path: path.clone(),
+                reason: first_line(&error.to_string()),
+            })?;
+
+        let stem = path
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .filter(|stem| !stem.is_empty())
+            .unwrap_or_else(|| "embedding-plugin".to_owned());
+        // Der Modellname landet an jedem gespeicherten Vektor. Zwei Plugins mit
+        // demselben Dateinamen, aber verschiedenen Gewichten dürfen nicht
+        // dieselben Vektoren erzeugen und sich für gleich halten.
+        let name = if model_label.is_empty() {
+            stem
+        } else {
+            format!("{stem}+{model_label}")
+        };
+        let model = ModelName::new(name).map_err(|error| PluginError::NotAComponent {
+            path: path.clone(),
+            reason: error.to_string(),
+        })?;
+
+        let mut store =
+            build_store(&engine, settings.fuel, settings.memory_bytes).map_err(|reason| {
+                PluginError::NotAComponent {
+                    path: path.clone(),
+                    reason,
+                }
+            })?;
+        let mut linker = Linker::<State>::new(&engine);
+        wasmtime_wasi::p2::add_to_linker_sync(&mut linker)
+            .map_err(|error| error.to_string())
+            .map_err(|reason| PluginError::NotAComponent {
+                path: path.clone(),
+                reason,
+            })?;
+        let instance =
+            embed_wit::Embedder::instantiate(&mut store, &component, &linker).map_err(|error| {
+                PluginError::ForeignInterface {
+                    path: path.clone(),
+                    expected: EMBEDDING_ABI,
+                    reason: first_line(&error.to_string()),
+                }
+            })?;
+
+        let wit_settings = embed_types::Settings {
+            size: settings.size,
+            dimensions: u32::try_from(settings.dimensions).unwrap_or(u32::MAX),
+        };
+        let reported = match instance.call_load(&mut store, model_bytes, wit_settings) {
+            Ok(Ok(dimension)) => dimension,
+            Ok(Err(message)) => {
+                return Err(PluginError::NotReady {
+                    path: path.clone(),
+                    reason: format!("load: {message}"),
+                });
+            }
+            Err(trap) => {
+                return Err(PluginError::NotReady {
+                    path: path.clone(),
+                    reason: failure_message(
+                        &path,
+                        &store,
+                        settings.fuel,
+                        settings.memory_bytes,
+                        &trap.to_string(),
+                    ),
+                });
+            }
+        };
+
+        if usize::try_from(reported).ok() != Some(settings.dimensions) {
+            return Err(PluginError::NotReady {
+                path: path.clone(),
+                reason: format!(
+                    "das Modell erzeugt {reported} Werte, erwartet sind {}",
+                    settings.dimensions
+                ),
+            });
+        }
+
+        Ok(Self {
+            path,
+            model,
+            size: settings.size,
+            dimensions: settings.dimensions,
+            fuel: settings.fuel,
+            memory_bytes: settings.memory_bytes,
+            ready: std::sync::Mutex::new(Ready { store, instance }),
+        })
+    }
+
+    /// Der Pfad, aus dem das Plugin geladen wurde.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Prüft die Antwort des Gasts und macht daraus ein [`Embedding`].
+    ///
+    /// Geprüft wird, statt geglaubt: Länge, Endlichkeit und Nullvektor sind
+    /// Zusagen des Kerns, nicht des Gasts.
+    fn accept(&self, values: &[f32]) -> Result<Embedding, VisionError> {
+        if values.len() != self.dimensions {
+            return Err(VisionError::Inference(format!(
+                "{} lieferte {} Werte, erwartet sind {}",
+                self.path.display(),
+                values.len(),
+                self.dimensions
+            )));
+        }
+        if values.iter().any(|value| !value.is_finite()) {
+            return Err(VisionError::Inference(format!(
+                "{} lieferte einen Vektor mit NaN oder unendlich",
+                self.path.display()
+            )));
+        }
+        let norm = values.iter().map(|value| value * value).sum::<f32>().sqrt();
+        if !norm.is_finite() || norm <= 0.0 {
+            return Err(VisionError::Inference(format!(
+                "{} lieferte den Nullvektor; daraus lässt sich kein Winkel bilden",
+                self.path.display()
+            )));
+        }
+
+        // Normieren ist Aufgabe des Kerns: „Gesichter werden über den Winkel
+        // verglichen" ist eine Domain-Zusage, kein Plugin-Vertrag.
+        let normalized: Vec<f32> = values.iter().map(|value| value / norm).collect();
+        Embedding::new(normalized, self.model.clone())
+            .map_err(|error| VisionError::Inference(format!("{}: {error}", self.path.display())))
+    }
+}
+
+/// Grenzen und Form, die der Host dem Gast mitteilt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EmbedSettings {
+    /// Kantenlänge des Ausschnitts.
+    pub size: u32,
+    /// Erwartete Dimension des Vektors.
+    pub dimensions: usize,
+    /// Rechenzeitgrenze je Aufruf.
+    pub fuel: u64,
+    /// Speichergrenze des Gasts in Bytes.
+    pub memory_bytes: usize,
+}
+
+impl FaceEmbedder for WasmEmbedder {
+    fn embed(&self, image: ImageRef<'_>, face: &DetectedFace) -> Result<Embedding, VisionError> {
+        let Some(landmarks) = face.landmarks() else {
+            return Err(VisionError::Inference(
+                "Dem Gesicht fehlen die Landmarken; ohne sie lässt es sich nicht ausrichten."
+                    .to_owned(),
+            ));
+        };
+
+        // Dekodieren und ausrichten mit demselben Code wie der eingebaute Weg.
+        let decoded = decode(image.bytes(), image.format())?;
+        let transform = Similarity::to_template(landmarks)?;
+        let crop = crop_aligned(&decoded, transform, self.size)?;
+
+        let mut guard = self
+            .ready
+            .lock()
+            .map_err(|_| VisionError::Inference("Plugin-Sperre vergiftet".to_owned()))?;
+        let ready = &mut *guard;
+
+        // Fuel wird je Aufruf neu gesetzt; ein Lauf verbraucht es.
+        ready
+            .store
+            .set_fuel(self.fuel)
+            .map_err(|error| VisionError::Inference(error.to_string()))?;
+
+        match ready.instance.call_embed(&mut ready.store, crop.pixels()) {
+            Ok(Ok(values)) => self.accept(&values),
+            Ok(Err(message)) => Err(VisionError::Inference(format!(
+                "{}: {message}",
+                self.path.display()
+            ))),
+            Err(trap) => Err(VisionError::ModelUnavailable(failure_message(
+                &self.path,
+                &ready.store,
+                self.fuel,
+                self.memory_bytes,
+                &trap.to_string(),
+            ))),
+        }
+    }
+
+    fn model_name(&self) -> &ModelName {
+        &self.model
     }
 }
