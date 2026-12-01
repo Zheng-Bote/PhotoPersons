@@ -163,3 +163,88 @@ fn model_urls_are_https_and_named_like_files() {
         );
     }
 }
+
+/// Die gemessene Untergrenze für einen Gast, der ein Modell selbst ausführt.
+///
+/// Bei 1030 MB bricht er beim Laden ab, ab 1031 MB läuft er
+/// (`docs/notes/measurement-2026-12-01.md`). Die Zahl steht hier als Konstante,
+/// damit ein Absenken der Grenze unter diese Schwelle auffällt, statt erst beim
+/// ersten Plugin aufzufallen.
+const MEASURED_GUEST_FLOOR_MB: u64 = 1031;
+
+// memory-limit AC-1: photopersons.toml nennt memory_mb = 1536, und ein Lauf mit
+// dieser Datei lädt sie fehlerfrei.
+#[test]
+fn standard_config_has_room_for_a_guest_with_model() {
+    let path = workspace_root().join("photopersons.toml");
+    let config = photopersons_infrastructure::Config::load(&path)
+        .expect("Die Standard-Konfiguration muss laden");
+
+    assert_eq!(
+        config.plugins.memory_mb, 1536,
+        "photopersons.toml nennt memory_mb = {}, erwartet sind 1536",
+        config.plugins.memory_mb
+    );
+    assert!(
+        config.plugins.memory_mb > MEASURED_GUEST_FLOOR_MB,
+        "Die Grenze ({}) liegt unter der gemessenen Untergrenze für einen Gast mit \
+         Modell ({MEASURED_GUEST_FLOOR_MB} MB) — ein solcher Gast bräche beim Laden ab",
+        config.plugins.memory_mb
+    );
+
+    // Der Code-Default bleibt der sichere Wert für alle, die keine Datei
+    // mitgeben (constitution.md, Security 7). Wer ihn anhebt, hebt ihn für
+    // jeden Aufruf ohne `--config` an.
+    assert_eq!(
+        photopersons_infrastructure::Config::default()
+            .plugins
+            .memory_mb,
+        64,
+        "Der Code-Default darf nicht mitwandern: sicher ist die kleine Grenze"
+    );
+}
+
+// memory-limit AC-2: Die README nennt die gemessene Untergrenze und den neuen
+// Standardwert; der Konfigurationsblock enthält embedding und embedding_model.
+#[test]
+fn readme_names_the_floor_and_the_new_standard() {
+    let readme = read("README.md");
+
+    assert!(
+        readme.contains(&MEASURED_GUEST_FLOOR_MB.to_string()),
+        "Die README nennt die gemessene Untergrenze nicht"
+    );
+
+    // Der Konfigurationsblock muss beide Schlüssel nennen **und** den Wert
+    // tragen. Ein Test auf „irgendwo in der README steht 1536" wäre grün, weil
+    // das Beispiel weiter unten denselben Wert zeigt — er prüfte dann nicht,
+    // was er behauptet.
+    let block = toml_block_mentioning(&readme, "embedding_model = \"\"");
+    for key in [
+        "embedding = \"\"",
+        "embedding_model = \"\"",
+        "memory_mb = 1536",
+    ] {
+        assert!(
+            block.contains(key),
+            "Der Konfigurationsblock der README enthält `{key}` nicht:\n{block}"
+        );
+    }
+}
+
+/// Der erste eingezäunte `toml`-Block, der `needle` nennt.
+///
+/// Die README zeigt mehrere Blöcke; der Test meint genau den, der die
+/// Plugin-Schlüssel auflistet.
+fn toml_block_mentioning(readme: &str, needle: &str) -> String {
+    for part in readme.split("```toml").skip(1) {
+        let Some(end) = part.find("```") else {
+            continue;
+        };
+        let block = &part[..end];
+        if block.contains(needle) {
+            return block.to_owned();
+        }
+    }
+    panic!("Die README hat keinen `toml`-Block mit `{needle}`");
+}

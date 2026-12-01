@@ -102,10 +102,11 @@ Vier Dinge, die daraus folgen:
 2. **SIMD ist Pflicht, nicht Kür.** Ohne `+simd128` ist der Gast 4,3-mal langsamer (3 747 ms
    gegen 845 ms). Das ist keine Optimierung, die man später nachholt; ohne sie ist die
    Kategorie unbrauchbar.
-3. **Speicher ist die harte Grenze.** Bei 1 GB bricht der Gast beim Laden ab, bei 2 GB läuft
-   er. Die Vorgabe `memory_mb = 64` liegt um den Faktor 30 darunter. Ein Gast mit Modell ist
-   mit der heutigen Vorgabe nicht betreibbar — das ist eine Konfigurationsfrage, aber eine,
-   die niemand errät.
+3. **Speicher ist die harte Grenze.** Eingegrenzt auf ein Megabyte: bei **1030 MB** bricht
+   der Gast beim Laden ab, bei **1031 MB** läuft er. Die Vorgabe `memory_mb = 64` liegt um
+   den Faktor 16 darunter. `photopersons.toml` steht seit Issue #77 auf **1536** —
+   Untergrenze plus rund 50 % Spielraum. Der Code-Default bleibt 64; er ist der sichere Wert
+   für alle, die keine Datei mitgeben (Verfassung, Security 7).
 4. **Das Modell geht durch die Grenze.** Die Sandbox gibt dem Gast kein Dateisystem, also
    reicht der Host die 248 MB als Bytes herein: 1,25 s Ladezeit je Start. Das ist der Preis
    dafür, dass Gewichte zur Laufzeit aus der Konfiguration kommen (Architektur 4) und nicht

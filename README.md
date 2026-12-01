@@ -438,7 +438,7 @@ zurückgibt.
 [plugins]
 export = "/pfad/zu/export-csv.wasm"   # leer = eingebautes JSON
 fuel = 100000000                       # Rechenzeitgrenze je Aufruf
-memory_mb = 64                         # Speicher des Gasts
+memory_mb = 64                         # genügt für einen Formatter; siehe Embedding
 ```
 
 **Ein Plugin kann nur rechnen.** Kein Dateisystem, kein Netz, keine
@@ -465,9 +465,10 @@ clustering = "/pfad/zu/cluster-demo.wasm"   # leer = dbscan/hdbscan im Kern
 memory_mb = 256                             # Vektoren brauchen Platz
 ```
 
-Beide Kategorien teilen sich `fuel` und `memory_mb`. Die Vorgabe von 64 MB ist
-für große Bestände **zu klein**: Bei 512 Dimensionen braucht ein Gesicht rund
-2 KB, also 100.000 Gesichter etwa 200 MB. Reicht der Speicher nicht, ruft der
+Beide Kategorien teilen sich `fuel` und `memory_mb`. Die Vorgabe im Code (64 MB)
+ist für große Bestände **zu klein**: Bei 512 Dimensionen braucht ein Gesicht rund
+2 KB, also 100.000 Gesichter etwa 200 MB. `photopersons.toml` steht deshalb auf
+1536 — siehe den Speicherabsatz unter *Embedding-Plugins*. Reicht der Speicher nicht, ruft der
 Kern das Plugin gar nicht erst auf und nennt Bestand, Bedarf und Grenze — statt
 mitten im Gast abzubrechen.
 
@@ -495,7 +496,7 @@ bekommt 112 × 112 Pixel als RGB-Bytes und gibt 512 Werte zurück.
 [plugins]
 embedding = "/pfad/zu/embed-demo.wasm"        # leer = eingebautes ArcFace
 embedding_model = "/pfad/zu/gewichten.onnx"   # optional, für den Gast
-memory_mb = 2048                              # ein Modell braucht Platz
+memory_mb = 1536                              # ein Modell braucht über 1 GB
 ```
 
 **Ausrichtung bleibt im Kern.** Das ist die wichtigste Eigenschaft der
@@ -518,10 +519,15 @@ Der Vektor selbst stimmt: derselbe Ausschnitt ergibt denselben Vektor wie im Ker
 Austauschbarkeit — wer sie einschaltet, tut das für ein anderes Modell, nicht für
 Tempo.
 
-**Achtung beim Speicher:** Die Vorgabe `memory_mb = 64` reicht für keinen Gast mit
-Modell. Wer sie anhebt, hebt sie für **alle** Plugin-Kategorien an — die Grenze
-gilt je Gast, nicht je Kategorie. Ein Gast, der sie reißt, wird abgebrochen; die
-Meldung nennt Plugin und Limit.
+**Speicher, gemessen:** Ein Gast, der ArcFace unter tract selbst ausführt, bricht
+bei 1030 MB ab und läuft ab 1031 MB. Die Vorgabe im Code (`memory_mb = 64`) reicht
+dafür nicht; `photopersons.toml` steht deshalb auf **1536** — Untergrenze plus rund
+50 % Spielraum für ein größeres Modell.
+
+Die Grenze gilt **je Gast, nicht je Kategorie**: Wer sie anhebt, hebt sie für
+Export und Clustering mit an. Ein Gast, der sie reißt, wird abgebrochen; die
+Meldung nennt Plugin und Limit. Eine Grenze je Kategorie wäre die saubere Antwort
+und ist noch nicht entschieden.
 
 **Was der Gast sieht:** einen Ausschnitt eines Gesichts — biometrisches Material.
 Es bleibt im Prozess und auf dem Gerät, aber ein fremdes Plugin liest es. Ohne
@@ -633,8 +639,10 @@ references = "assigned"   # assigned = nur benannte Gesichter; all = auch erkann
 [plugins]
 export = ""               # Pfad zu einer Ausgabe-Komponente; leer = JSON
 clustering = ""            # Pfad zu einer Gruppierungs-Komponente; leer = Kern
+embedding = ""             # Pfad zu einer Embedding-Komponente; leer = ArcFace
+embedding_model = ""      # Gewichte für die Komponente; leer = der Gast bekommt keine
 fuel = 100000000          # Rechenzeitgrenze je Aufruf
-memory_mb = 64            # Speicher des Gasts
+memory_mb = 1536          # Speicher des Gasts; ein Modell braucht über 1 GB
 
 [embedding]
 size = 112
