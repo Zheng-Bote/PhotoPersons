@@ -1,7 +1,7 @@
 ---
 # `proposed`: Der Vorschlag steht, die Entscheidung trifft der Betreiber —
 # `status: accepted` setzen und `sdd baseline` ausführen (AGENTS.md).
-status: proposed
+status: accepted
 date: 2026-12-01
 supersedes: []
 references:
