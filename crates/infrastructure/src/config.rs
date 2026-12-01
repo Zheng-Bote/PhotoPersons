@@ -69,9 +69,9 @@ impl Config {
     }
 
     fn validate(&self, origin: &Path) -> Result<(), ConfigError> {
-        let invalid = |field: &'static str, reason: &str| ConfigError::Invalid {
+        let invalid = |field: &str, reason: &str| ConfigError::Invalid {
             path: origin.to_path_buf(),
-            field,
+            field: field.to_owned(),
             reason: reason.to_owned(),
         };
 
@@ -182,9 +182,9 @@ impl Config {
     /// Ein Abstand außerhalb 0..2 ist kein Abstand; ein nicht-endlicher Wert
     /// vergiftet jeden Vergleich, ohne dass es auffällt.
     fn validate_recognition(&self, origin: &Path) -> Result<(), ConfigError> {
-        let invalid = |field: &'static str, reason: &str| ConfigError::Invalid {
+        let invalid = |field: &str, reason: &str| ConfigError::Invalid {
             path: origin.to_path_buf(),
-            field,
+            field: field.to_owned(),
             reason: reason.to_owned(),
         };
 
@@ -213,16 +213,16 @@ impl Config {
     /// Fehler soll beim Laden der Konfiguration auffallen, nicht erst beim
     /// ersten Export.
     fn validate_plugins(&self, origin: &Path) -> Result<(), ConfigError> {
-        let invalid = |field: &'static str, reason: &str| ConfigError::Invalid {
+        let invalid = |field: &str, reason: &str| ConfigError::Invalid {
             path: origin.to_path_buf(),
-            field,
+            field: field.to_owned(),
             reason: reason.to_owned(),
         };
 
-        // Eine Kategorie genügt: Wer irgendein Plugin setzt, braucht Grenzen
-        // für alle. Getrennte Grenzen je Kategorie wären eine zweite Wahrheit
-        // über dieselbe Sandbox.
-        if self.plugins.export.trim().is_empty() && self.plugins.clustering.trim().is_empty() {
+        // Ohne Plugin braucht keine Grenze zu greifen. `embedding` gehört in
+        // diese Bedingung: Vor ADR 0002 fehlte die Kategorie hier, und eine
+        // Konfiguration mit nur einem Embedding-Plugin wurde ungeprüft geladen.
+        if !self.plugins.any_configured() {
             return Ok(());
         }
         if self.plugins.fuel == 0 {
@@ -236,6 +236,24 @@ impl Config {
                 "plugins.memory_mb",
                 "Ein Plugin braucht mehr als null Megabyte.",
             ));
+        }
+
+        // Die eigenen Werte je Kategorie: null ist nie eine Grenze, sondern
+        // ein Tippfehler oder ein vergessenes Feld.
+        for category in Category::ALL {
+            let limit = self.plugins.limits.get(category);
+            if limit.fuel == Some(0) {
+                return Err(invalid(
+                    &format!("plugins.limits.{category}.fuel"),
+                    "Ein Plugin braucht mehr als null Fuel.",
+                ));
+            }
+            if limit.memory_mb == Some(0) {
+                return Err(invalid(
+                    &format!("plugins.limits.{category}.memory_mb"),
+                    "Ein Plugin braucht mehr als null Megabyte.",
+                ));
+            }
         }
         Ok(())
     }
@@ -518,13 +536,49 @@ pub struct Plugins {
     /// benutzen darf als der Kern — das ist der Zweck der Kategorie
     /// (`constitution.md`, Architektur 4).
     pub embedding_model: String,
-    /// Rechenzeitgrenze je Aufruf, in Fuel.
+    /// Rechenzeitgrenze je Aufruf, in Fuel — der Rückfall für Kategorien ohne
+    /// eigenen Eintrag unter [`Plugins::limits`].
     ///
     /// Eine Obergrenze gegen Endlosschleifen, keine Laufzeitzusage: Wie viel
-    /// Fuel ein Plugin braucht, hängt von seinem Code ab.
+    /// Fuel ein Plugin braucht, hängt von seinem Code ab. Gemessen unterscheidet
+    /// sich der Verbrauch je Millisekunde um Faktor 22 — je nachdem, ob der
+    /// Gast skalar rechnet oder SIMD.
     pub fuel: u64,
-    /// Speichergrenze des Gasts in Megabyte.
+    /// Speichergrenze des Gasts in Megabyte — der Rückfall.
     pub memory_mb: u64,
+    /// Grenzen je Kategorie; ein fehlendes Feld fällt auf die gemeinsamen Werte
+    /// zurück (ADR 0002).
+    pub limits: Limits,
+}
+
+impl Plugins {
+    /// Die Rechenzeitgrenze für eine Kategorie.
+    ///
+    /// Eigener Wert vor gemeinsamem — die Reihenfolge steht hier und nur hier,
+    /// damit sie nicht an jeder Aufrufstelle neu entschieden wird.
+    #[must_use]
+    pub fn fuel_for(&self, category: Category) -> u64 {
+        self.limits.get(category).fuel.unwrap_or(self.fuel)
+    }
+
+    /// Die Speichergrenze für eine Kategorie, in Megabyte.
+    #[must_use]
+    pub fn memory_mb_for(&self, category: Category) -> u64 {
+        self.limits
+            .get(category)
+            .memory_mb
+            .unwrap_or(self.memory_mb)
+    }
+
+    /// Ob irgendeine Kategorie eine Komponente nennt.
+    ///
+    /// Die Grenzprüfung hängt daran: Ohne Plugin braucht sie nicht zu greifen.
+    #[must_use]
+    pub fn any_configured(&self) -> bool {
+        !self.export.trim().is_empty()
+            || !self.clustering.trim().is_empty()
+            || !self.embedding.trim().is_empty()
+    }
 }
 
 impl Default for Plugins {
@@ -536,6 +590,76 @@ impl Default for Plugins {
             embedding_model: String::new(),
             fuel: 100_000_000,
             memory_mb: 64,
+            limits: Limits::default(),
+        }
+    }
+}
+
+/// Die Kategorien, für die eigene Grenzen gesetzt werden können.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Category {
+    /// Ausgabe-Formate.
+    Export,
+    /// Gruppierungs-Verfahren.
+    Clustering,
+    /// Embedding-Verfahren.
+    Embedding,
+}
+
+impl Category {
+    /// Alle Kategorien.
+    pub const ALL: [Self; 3] = [Self::Export, Self::Clustering, Self::Embedding];
+
+    /// Der Name in der Konfiguration und in Meldungen.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Export => "export",
+            Self::Clustering => "clustering",
+            Self::Embedding => "embedding",
+        }
+    }
+}
+
+impl std::fmt::Display for Category {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+/// Grenzen einer Kategorie; jede Angabe ist freiwillig.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Limit {
+    /// Rechenzeitgrenze; `None` heißt: der gemeinsame Wert gilt.
+    pub fuel: Option<u64>,
+    /// Speichergrenze; `None` heißt: der gemeinsame Wert gilt.
+    pub memory_mb: Option<u64>,
+}
+
+/// Grenzen je Kategorie.
+///
+/// Fehlt der Abschnitt ganz, gelten für alle Kategorien die gemeinsamen Werte
+/// aus [`Plugins`] — eine Konfiguration von vor ADR 0002 bleibt damit gültig.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Limits {
+    /// Grenzen der Ausgabe-Kategorie.
+    pub export: Limit,
+    /// Grenzen der Gruppierungs-Kategorie.
+    pub clustering: Limit,
+    /// Grenzen der Embedding-Kategorie.
+    pub embedding: Limit,
+}
+
+impl Limits {
+    /// Die Grenzen einer Kategorie.
+    #[must_use]
+    pub const fn get(&self, category: Category) -> Limit {
+        match category {
+            Category::Export => self.export,
+            Category::Clustering => self.clustering,
+            Category::Embedding => self.embedding,
         }
     }
 }
@@ -646,8 +770,8 @@ pub enum ConfigError {
     Invalid {
         /// Pfad der Konfigurationsdatei.
         path: PathBuf,
-        /// Betroffenes Feld in Punktnotation.
-        field: &'static str,
+        /// Betroffenes Feld in Punktnotation, etwa `plugins.limits.embedding.fuel`.
+        field: String,
         /// Grund der Ablehnung.
         reason: String,
     },

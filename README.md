@@ -437,8 +437,9 @@ zurückgibt.
 ```toml
 [plugins]
 export = "/pfad/zu/export-csv.wasm"   # leer = eingebautes JSON
+# Grenzen: gemeinsame Vorgabe, oder je Kategorie unter [plugins.limits]
 fuel = 100000000                       # Rechenzeitgrenze je Aufruf
-memory_mb = 64                         # genügt für einen Formatter; siehe Embedding
+memory_mb = 64                         # genügt für einen Formatter
 ```
 
 **Ein Plugin kann nur rechnen.** Kein Dateisystem, kein Netz, keine
@@ -462,15 +463,17 @@ Gesicht; es sieht keine Pfade, keinen Bestand und keine Bilddaten.
 ```toml
 [plugins]
 clustering = "/pfad/zu/cluster-demo.wasm"   # leer = dbscan/hdbscan im Kern
+
+[plugins.limits.clustering]
 memory_mb = 256                             # Vektoren brauchen Platz
 ```
 
-Beide Kategorien teilen sich `fuel` und `memory_mb`. Die Vorgabe im Code (64 MB)
-ist für große Bestände **zu klein**: Bei 512 Dimensionen braucht ein Gesicht rund
-2 KB, also 100.000 Gesichter etwa 200 MB. `photopersons.toml` steht deshalb auf
-1536 — siehe den Speicherabsatz unter *Embedding-Plugins*. Reicht der Speicher nicht, ruft der
-Kern das Plugin gar nicht erst auf und nennt Bestand, Bedarf und Grenze — statt
-mitten im Gast abzubrechen.
+`fuel` und `memory_mb` in `[plugins]` sind der **Rückfall** für alle Kategorien;
+`[plugins.limits.<kategorie>]` setzt sie einzeln (ADR 0002). Für Gruppierung ist
+die Vorgabe im Code (64 MB) bei großen Beständen **zu klein**: Bei 512 Dimensionen
+braucht ein Gesicht rund 2 KB, also 100.000 Gesichter etwa 200 MB. Reicht der
+Speicher nicht, ruft der Kern das Plugin gar nicht erst auf und nennt Bestand,
+Bedarf und Grenze — statt mitten im Gast abzubrechen.
 
 **Der Preis der Kategorie:** Ein Gruppierungs-Plugin *sieht die Embeddings*.
 Das sind biometrische Daten, und sie gehen an eine Komponente, die nicht zum
@@ -496,6 +499,9 @@ bekommt 112 × 112 Pixel als RGB-Bytes und gibt 512 Werte zurück.
 [plugins]
 embedding = "/pfad/zu/embed-demo.wasm"        # leer = eingebautes ArcFace
 embedding_model = "/pfad/zu/gewichten.onnx"   # optional, für den Gast
+
+[plugins.limits.embedding]
+fuel = 50000000000                            # Inferenz braucht viel Fuel
 memory_mb = 1536                              # ein Modell braucht über 1 GB
 ```
 
@@ -519,15 +525,21 @@ Der Vektor selbst stimmt: derselbe Ausschnitt ergibt denselben Vektor wie im Ker
 Austauschbarkeit — wer sie einschaltet, tut das für ein anderes Modell, nicht für
 Tempo.
 
-**Speicher, gemessen:** Ein Gast, der ArcFace unter tract selbst ausführt, bricht
-bei 1030 MB ab und läuft ab 1031 MB. Die Vorgabe im Code (`memory_mb = 64`) reicht
-dafür nicht; `photopersons.toml` steht deshalb auf **1536** — Untergrenze plus rund
-50 % Spielraum für ein größeres Modell.
+**Grenzen, gemessen:** Ein Gast, der ArcFace unter tract selbst ausführt, bricht
+bei 1030 MB ab und läuft ab 1031 MB; er verbraucht 19,8 Mrd. Fuel für `load` und
+29,2 Mrd. je `embed`. Die Vorgabe im Code (64 MB, 100 Mio. Fuel) reicht dafür
+nicht. `photopersons.toml` setzt deshalb unter `[plugins.limits.embedding]`
+**1536 MB und 50 Mrd. Fuel** — Untergrenze plus Spielraum.
 
-Die Grenze gilt **je Gast, nicht je Kategorie**: Wer sie anhebt, hebt sie für
-Export und Clustering mit an. Ein Gast, der sie reißt, wird abgebrochen; die
-Meldung nennt Plugin und Limit. Eine Grenze je Kategorie wäre die saubere Antwort
-und ist noch nicht entschieden.
+**Warum je Kategorie und nicht gemeinsam:** Eine gemeinsame Grenze wird immer von
+der anspruchsvollsten Kategorie regiert. Stünde `memory_mb` für alle auf 1536,
+dürfte ein Export-Plugin 1,5 GB belegen, obwohl es ein paar Kilobyte braucht. Bei
+Fuel ist es deutlicher: Der Verbrauch je Millisekunde unterscheidet sich je Last um
+Faktor 22, eine gemeinsame Zahl wäre für die eine Kategorie zu klein und für die
+andere zu groß. Entschieden in [ADR 0002](docs/adr/0002-grenzen-je-plugin-kategorie.md).
+
+Reißt ein Gast seine Grenze, wird er abgebrochen; die Meldung nennt Plugin, Grenze
+und Wert.
 
 **Was der Gast sieht:** einen Ausschnitt eines Gesichts — biometrisches Material.
 Es bleibt im Prozess und auf dem Gerät, aber ein fremdes Plugin liest es. Ohne
@@ -641,8 +653,13 @@ export = ""               # Pfad zu einer Ausgabe-Komponente; leer = JSON
 clustering = ""            # Pfad zu einer Gruppierungs-Komponente; leer = Kern
 embedding = ""             # Pfad zu einer Embedding-Komponente; leer = ArcFace
 embedding_model = ""      # Gewichte für die Komponente; leer = der Gast bekommt keine
-fuel = 100000000          # Rechenzeitgrenze je Aufruf
-memory_mb = 1536          # Speicher des Gasts; ein Modell braucht über 1 GB
+fuel = 100000000          # Rechenzeitgrenze je Aufruf — Rückfall für alle Kategorien
+memory_mb = 64            # Speicher des Gasts — Rückfall
+
+[plugins.limits.embedding]
+# Gemessen: load 19,8 Mrd. Fuel, embed 29,2 Mrd.; Speicher ab 1031 MB.
+fuel = 50000000000
+memory_mb = 1536
 
 [embedding]
 size = 112

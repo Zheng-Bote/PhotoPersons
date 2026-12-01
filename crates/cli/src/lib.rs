@@ -29,7 +29,7 @@ use photopersons_domain::{
 };
 use photopersons_infrastructure::config::ReferenceScope;
 use photopersons_infrastructure::{
-    Channel, Confidence, Config, ConfigError, LogError, LogFormat, Method,
+    Category, Channel, Confidence, Config, ConfigError, LogError, LogFormat, Method,
 };
 
 /// Gesichtserkennung für große Fotobestände — vollständig lokal.
@@ -425,6 +425,19 @@ fn detector_settings(config: &Config) -> Result<DetectorSettings, CliError> {
     })
 }
 
+/// Die Grenzen eines Plugin-Gasts für eine Kategorie.
+///
+/// Eine Stelle für die Frage, mit welchen Zahlen ein Gast läuft. Ohne sie
+/// entscheidet jede Aufrufstelle selbst, ob sie den gemeinsamen Wert oder den
+/// der Kategorie nimmt — und eine davon vergisst es (ADR 0002).
+#[must_use]
+pub fn plugin_limits(config: &Config, category: Category) -> (u64, u64) {
+    (
+        config.plugins.fuel_for(category),
+        config.plugins.memory_mb_for(category),
+    )
+}
+
 /// Berechnet Embeddings für alle Gesichter ohne Vektor.
 fn embed(config: &Config) -> Result<(), CliError> {
     let embedder = select_embedder(config)?;
@@ -481,6 +494,7 @@ pub fn select_embedder(config: &Config) -> Result<Box<dyn FaceEmbedder>, CliErro
             (bytes, label)
         };
 
+        let (fuel, memory_mb) = plugin_limits(config, Category::Embedding);
         let embedder = WasmEmbedder::load(
             path,
             &weights,
@@ -488,8 +502,8 @@ pub fn select_embedder(config: &Config) -> Result<Box<dyn FaceEmbedder>, CliErro
             EmbedSettings {
                 size: config.embedding.size,
                 dimensions: config.embedding.dimensions,
-                fuel: config.plugins.fuel,
-                memory_bytes: usize::try_from(config.plugins.memory_mb.saturating_mul(1024 * 1024))
+                fuel,
+                memory_bytes: usize::try_from(memory_mb.saturating_mul(1024 * 1024))
                     .unwrap_or(usize::MAX),
             },
         )?;
@@ -538,8 +552,8 @@ fn cluster(config: &Config) -> Result<(), CliError> {
     let clusterer = if plugin.is_empty() {
         None
     } else {
-        let loaded =
-            WasmClusterer::with_limits(plugin, config.plugins.fuel, config.plugins.memory_mb)?;
+        let (fuel, memory_mb) = plugin_limits(config, Category::Clustering);
+        let loaded = WasmClusterer::with_limits(plugin, fuel, memory_mb)?;
         tracing::info!(
             plugin = %loaded.path().display(),
             name = loaded.method_name(),
@@ -585,8 +599,8 @@ fn export(config: &Config, target: &Path) -> Result<(), CliError> {
     let text = match config.plugins.export.trim() {
         "" => ExportService::new(&repository).run()?,
         path => {
-            let formatter =
-                WasmFormatter::with_limits(path, config.plugins.fuel, config.plugins.memory_mb)?;
+            let (fuel, memory_mb) = plugin_limits(config, Category::Export);
+            let formatter = WasmFormatter::with_limits(path, fuel, memory_mb)?;
             tracing::info!(plugin = %formatter.path().display(), "ausgabe-plugin geladen");
             ExportService::new(&repository)
                 .with_formatter(&formatter)
