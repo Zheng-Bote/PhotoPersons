@@ -242,6 +242,32 @@ fn plugin_error_and_fuel_limit_are_reported_with_the_plugin() {
     );
 }
 
+// plugin-limits AC-6: Die Meldung bei gerissener Grenze nennt die Grenze, die
+// gerissen wurde, und ihren Wert. Geprüft für den Fall, der beim echten Lauf
+// falsch gemeldet wurde: eine Speichergrenze unter der Mindestgröße des Moduls
+// fällt beim **Instanziieren** auf, nicht beim Aufruf.
+#[test]
+fn memory_limit_at_instantiation_names_the_limit() {
+    let mut tiny = settings();
+    tiny.memory_bytes = 1024 * 1024;
+    let error = WasmEmbedder::load(fixture("embed-demo.wasm"), &[], "demo", tiny)
+        .expect_err("1 MiB reicht nicht für eine Instanz mit std");
+
+    let text = error.to_string();
+    assert!(
+        text.contains("Speicherlimit"),
+        "die Meldung muss die Grenze nennen, nicht die Schnittstelle: {text}"
+    );
+    assert!(
+        text.contains("1048576"),
+        "die Meldung muss den Wert nennen: {text}"
+    );
+    assert!(
+        matches!(error, PluginError::NotReady { .. }),
+        "erwartet war NotReady, war {error:?}"
+    );
+}
+
 // embedding-plugin AC-7: Scheitert load (Modell fehlt, Gewichte unlesbar),
 // führt das zu einem Fehler beim Start, nicht je Gesicht.
 #[test]

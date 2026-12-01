@@ -172,33 +172,30 @@ fn model_urls_are_https_and_named_like_files() {
 /// ersten Plugin aufzufallen.
 const MEASURED_GUEST_FLOOR_MB: u64 = 1031;
 
-// memory-limit AC-1: photopersons.toml nennt memory_mb = 1536, und ein Lauf mit
-// dieser Datei lädt sie fehlerfrei.
+// memory-limit AC-1 (ursprünglich global, seit ADR 0002 kategoriebezogen):
+// photopersons.toml gibt der Embedding-Kategorie den gemessenen Bedarf, und ein
+// Lauf mit dieser Datei lädt sie fehlerfrei.
 #[test]
 fn standard_config_has_room_for_a_guest_with_model() {
+    use photopersons_infrastructure::Category;
+
     let path = workspace_root().join("photopersons.toml");
     let config = photopersons_infrastructure::Config::load(&path)
         .expect("Die Standard-Konfiguration muss laden");
 
-    assert_eq!(
-        config.plugins.memory_mb, 1536,
-        "photopersons.toml nennt memory_mb = {}, erwartet sind 1536",
-        config.plugins.memory_mb
-    );
+    let embedding = config.plugins.memory_mb_for(Category::Embedding);
     assert!(
-        config.plugins.memory_mb > MEASURED_GUEST_FLOOR_MB,
-        "Die Grenze ({}) liegt unter der gemessenen Untergrenze für einen Gast mit \
-         Modell ({MEASURED_GUEST_FLOOR_MB} MB) — ein solcher Gast bräche beim Laden ab",
-        config.plugins.memory_mb
+        embedding > MEASURED_GUEST_FLOOR_MB,
+        "Die Grenze für Embedding ({embedding} MB) liegt unter der gemessenen \
+         Untergrenze ({MEASURED_GUEST_FLOOR_MB} MB) — ein Gast mit Modell bräche ab"
     );
 
     // Der Code-Default bleibt der sichere Wert für alle, die keine Datei
-    // mitgeben (constitution.md, Security 7). Wer ihn anhebt, hebt ihn für
-    // jeden Aufruf ohne `--config` an.
+    // mitgeben (constitution.md, Security 7).
     assert_eq!(
         photopersons_infrastructure::Config::default()
             .plugins
-            .memory_mb,
+            .memory_mb_for(Category::Embedding),
         64,
         "Der Code-Default darf nicht mitwandern: sicher ist die kleine Grenze"
     );
@@ -220,11 +217,7 @@ fn readme_names_the_floor_and_the_new_standard() {
     // das Beispiel weiter unten denselben Wert zeigt — er prüfte dann nicht,
     // was er behauptet.
     let block = toml_block_mentioning(&readme, "embedding_model = \"\"");
-    for key in [
-        "embedding = \"\"",
-        "embedding_model = \"\"",
-        "memory_mb = 1536",
-    ] {
+    for key in ["embedding = \"\"", "embedding_model = \"\""] {
         assert!(
             block.contains(key),
             "Der Konfigurationsblock der README enthält `{key}` nicht:\n{block}"

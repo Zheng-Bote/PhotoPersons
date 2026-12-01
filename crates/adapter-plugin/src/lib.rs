@@ -247,6 +247,23 @@ fn build_store(engine: &Engine, fuel: u64, memory_bytes: usize) -> Result<Store<
     Ok(store)
 }
 
+/// Welche Grenze gerissen wurde, ohne Pfad — für Meldungen, die den Pfad
+/// schon selbst nennen.
+///
+/// Dieselbe Einordnung wie [`failure_message`]: über den Zustand des Stores,
+/// nicht über den Fehlertext.
+fn limit_reason(store: &Store<State>, fuel: u64, memory_bytes: usize) -> Option<String> {
+    if store.data().limiter.denied_memory {
+        Some(format!(
+            "Speicherlimit von {memory_bytes} Bytes überschritten"
+        ))
+    } else if matches!(store.get_fuel(), Ok(0) | Err(_)) {
+        Some(format!("Fuel-Limit von {fuel} überschritten"))
+    } else {
+        None
+    }
+}
+
 /// Ordnet einen Abbruch ein: Speicherlimit, Fuel oder gewöhnlicher Fehler.
 ///
 /// Die Einordnung liest den **Zustand** des Stores, nicht den Fehlertext. Der
@@ -761,19 +778,7 @@ impl WasmEmbedder {
         settings: EmbedSettings,
     ) -> Result<Self, PluginError> {
         let path = path.as_ref().to_path_buf();
-        let engine = engine().map_err(|reason| PluginError::NotAComponent {
-            path: path.clone(),
-            reason,
-        })?;
-        let bytes = std::fs::read(&path).map_err(|error| PluginError::Unreadable {
-            path: path.clone(),
-            reason: error.to_string(),
-        })?;
-        let component =
-            Component::new(&engine, &bytes).map_err(|error| PluginError::NotAComponent {
-                path: path.clone(),
-                reason: first_line(&error.to_string()),
-            })?;
+        let (engine, component) = compile(&path)?;
 
         let stem = path
             .file_stem()
@@ -793,28 +798,7 @@ impl WasmEmbedder {
             reason: error.to_string(),
         })?;
 
-        let mut store =
-            build_store(&engine, settings.fuel, settings.memory_bytes).map_err(|reason| {
-                PluginError::NotAComponent {
-                    path: path.clone(),
-                    reason,
-                }
-            })?;
-        let mut linker = Linker::<State>::new(&engine);
-        wasmtime_wasi::p2::add_to_linker_sync(&mut linker)
-            .map_err(|error| error.to_string())
-            .map_err(|reason| PluginError::NotAComponent {
-                path: path.clone(),
-                reason,
-            })?;
-        let instance =
-            embed_wit::Embedder::instantiate(&mut store, &component, &linker).map_err(|error| {
-                PluginError::ForeignInterface {
-                    path: path.clone(),
-                    expected: EMBEDDING_ABI,
-                    reason: first_line(&error.to_string()),
-                }
-            })?;
+        let (mut store, instance) = instantiate(&engine, &component, &path, settings)?;
 
         let wit_settings = embed_types::Settings {
             size: settings.size,
@@ -831,13 +815,8 @@ impl WasmEmbedder {
             Err(trap) => {
                 return Err(PluginError::NotReady {
                     path: path.clone(),
-                    reason: failure_message(
-                        &path,
-                        &store,
-                        settings.fuel,
-                        settings.memory_bytes,
-                        &trap.to_string(),
-                    ),
+                    reason: limit_reason(&store, settings.fuel, settings.memory_bytes)
+                        .unwrap_or_else(|| first_line(&trap.to_string())),
                 });
             }
         };
@@ -901,6 +880,69 @@ impl WasmEmbedder {
         let normalized: Vec<f32> = values.iter().map(|value| value / norm).collect();
         Embedding::new(normalized, self.model.clone())
             .map_err(|error| VisionError::Inference(format!("{}: {error}", self.path.display())))
+    }
+}
+
+/// Liest eine Komponente und übersetzt sie.
+fn compile(path: &Path) -> Result<(Engine, Component), PluginError> {
+    let engine = engine().map_err(|reason| PluginError::NotAComponent {
+        path: path.to_path_buf(),
+        reason,
+    })?;
+    let bytes = std::fs::read(path).map_err(|error| PluginError::Unreadable {
+        path: path.to_path_buf(),
+        reason: error.to_string(),
+    })?;
+    let component =
+        Component::new(&engine, &bytes).map_err(|error| PluginError::NotAComponent {
+            path: path.to_path_buf(),
+            reason: first_line(&error.to_string()),
+        })?;
+    Ok((engine, component))
+}
+
+/// Baut den Store des Gasts und instanziiert ihn.
+///
+/// Zwei Ursachen sind möglich, und sie brauchen verschiedene Meldungen: eine
+/// fremde Schnittstelle oder eine gerissene Grenze. Der Fehlertext verrät die
+/// Grenze nicht (er unterscheidet sich je Plattform), deshalb entscheidet der
+/// Store-Zustand — wie beim Formatter.
+fn instantiate(
+    engine: &Engine,
+    component: &Component,
+    path: &Path,
+    settings: EmbedSettings,
+) -> Result<(Store<State>, embed_wit::Embedder), PluginError> {
+    let mut store =
+        build_store(engine, settings.fuel, settings.memory_bytes).map_err(|reason| {
+            PluginError::NotAComponent {
+                path: path.to_path_buf(),
+                reason,
+            }
+        })?;
+    let mut linker = Linker::<State>::new(engine);
+    wasmtime_wasi::p2::add_to_linker_sync(&mut linker)
+        .map_err(|error| error.to_string())
+        .map_err(|reason| PluginError::NotAComponent {
+            path: path.to_path_buf(),
+            reason,
+        })?;
+
+    match embed_wit::Embedder::instantiate(&mut store, component, &linker) {
+        Ok(instance) => Ok((store, instance)),
+        Err(error) => Err(
+            match limit_reason(&store, settings.fuel, settings.memory_bytes) {
+                Some(reason) => PluginError::NotReady {
+                    path: path.to_path_buf(),
+                    reason,
+                },
+                None => PluginError::ForeignInterface {
+                    path: path.to_path_buf(),
+                    expected: EMBEDDING_ABI,
+                    reason: first_line(&error.to_string()),
+                },
+            },
+        ),
     }
 }
 
