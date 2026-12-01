@@ -49,6 +49,7 @@ fn workspace_version() -> String {
 // Workspace-Paket.
 // release-zero-one-two AC-1: derselbe version-agnostische Test deckt 0.1.2.
 // release-zero-one-three AC-1: und 0.1.3 — dieselbe Prüfung, kein zweiter Test.
+// release-zero-one-four AC-1: und 0.1.4.
 #[test]
 fn binary_reports_workspace_version() {
     let output = Command::new(env!("CARGO_BIN_EXE_photopersons"))
@@ -73,6 +74,7 @@ fn binary_reports_workspace_version() {
 // Dateinamen, und die Prüfsummendatei passt dazu.
 // release-zero-one-two AC-2: derselbe version-agnostische Test deckt 0.1.2.
 // release-zero-one-three AC-2: und 0.1.3.
+// release-zero-one-four AC-1: und 0.1.4.
 #[test]
 fn package_names_carry_the_version() {
     let directory = tempfile::tempdir().expect("Verzeichnis");
@@ -130,6 +132,7 @@ fn package_names_carry_the_version() {
 // release-zero-one-two AC-1: dasselbe für 0.1.2 — README und Build müssen
 // dieselbe Version nennen.
 // release-zero-one-three AC-1: dasselbe für 0.1.3.
+// release-zero-one-four AC-4: dasselbe für 0.1.4.
 #[test]
 fn readme_names_match_the_version() {
     let readme = std::fs::read_to_string(workspace_root().join("README.md")).expect("README");
@@ -150,6 +153,7 @@ fn readme_names_match_the_version() {
 // sie beschreibt.
 // release-zero-one-two AC-1: dasselbe für 0.1.2.
 // release-zero-one-three AC-1: dasselbe für 0.1.3.
+// release-zero-one-four AC-4: dasselbe für 0.1.4.
 #[test]
 fn architecture_names_the_release() {
     let text = std::fs::read_to_string(workspace_root().join("docs/arc42.md")).expect("arc42");
@@ -168,6 +172,9 @@ fn architecture_names_the_release() {
 //
 // Der Test zählt die Dateien auf, statt Slugs zu nennen: Dann gilt er auch für
 // das nächste Release, ohne nachgeführt zu werden.
+//
+// release-zero-one-four AC-5: dieselbe Prüfung für 0.1.4 — die sechs
+// abgeschlossenen Features liegen nach diesem Release unter docs/archive.
 #[test]
 fn no_archived_feature_stays_active() {
     let mut checked = 0;

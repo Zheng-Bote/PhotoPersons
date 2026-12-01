@@ -1,6 +1,6 @@
 ---
 feature: release-zero-one-three
-status: accepted
+status: archived
 archive-after:
 touches:
   - Cargo.toml
@@ -12,6 +12,7 @@ touches:
   - docs/design/**
   - docs/archive/**
   - crates/cli/tests/release.rs
+release: 0.1.4
 ---
 
 # PRD — Release 0.1.3: Clustering-Kategorie ausliefern (`release-zero-one-three`)

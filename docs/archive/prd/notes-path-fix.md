@@ -1,6 +1,6 @@
 ---
 feature: notes-path-fix
-status: accepted
+status: archived
 archive-after:
 touches:
   - .github/workflows/release.yml
@@ -9,6 +9,7 @@ touches:
   - docs/notes/**
   - docs/prd/**
   - docs/design/**
+release: 0.1.4
 ---
 
 # PRD — Notizpfad im Release-Workflow (`notes-path-fix`)

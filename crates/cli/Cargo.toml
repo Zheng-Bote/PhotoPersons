@@ -25,6 +25,7 @@ clap.workspace = true
 
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }
+serde_json.workspace = true
 tempfile.workspace = true
 
 [lints]

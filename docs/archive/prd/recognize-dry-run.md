@@ -1,6 +1,6 @@
 ---
 feature: recognize-dry-run
-status: accepted
+status: archived
 archive-after:
 touches:
   - crates/application/**
@@ -9,6 +9,7 @@ touches:
   - docs/prd/**
   - docs/design/**
   - docs/notes/**
+release: 0.1.4
 ---
 
 # PRD — Probelauf für recognize (`recognize-dry-run`)

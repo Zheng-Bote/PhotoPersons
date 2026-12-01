@@ -1,6 +1,6 @@
 ---
 feature: bench
-status: accepted
+status: archived
 archive-after:
 touches:
   - crates/bench/**
@@ -11,6 +11,7 @@ touches:
   - docs/prd/**
   - docs/design/**
   - docs/notes/**
+release: 0.1.4
 ---
 
 # PRD — Benchmark-Gerüst für die Pipeline (`bench`)
