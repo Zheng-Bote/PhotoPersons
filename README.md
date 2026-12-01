@@ -122,6 +122,47 @@ tools/package.sh --binary target/release/photopersons \
 Für einen Linux-Zweig entsteht zusätzlich ein `.deb`. Zwei Läufe über dasselbe
 Binary ergeben bytegleiche Dateien.
 
+### Durchsatz messen
+
+Die Verfassung verlangt einen Durchsatzvergleich für Bestände über 100.000 Fotos
+(Strikte Regeln 8). Den Maßstab dafür liefert `photopersons-bench`: ein Lauf über
+einen festen Eingabesatz, je Stufe eine Zahl.
+
+```bash
+make bench                       # Median über drei Läufe, CoreML-Bau
+make bench REPEATS=5             # mehr Wiederholungen
+make bench BACKEND=cpu           # portabler Bau, wie das Release
+```
+
+Gemessen wird über `Examples/`, sortiert gelesen. Ohne `make models` werden
+`detect` und `embed` **übersprungen und der Grund genannt** statt zu scheitern —
+`scan`, `decode` und `cluster` laufen weiter:
+
+```text
+stufe     einheiten  fehlgeschlagen       median   je einheit     bester
+scan             26               0      49,0 ms       1,9 ms    38,9 ms
+decode           26               1     902,0 ms      34,7 ms   900,9 ms
+detect           26               1    2120,9 ms      81,6 ms  2118,9 ms
+embed            20               0    1471,1 ms      73,6 ms  1470,1 ms
+cluster        2000               0    2241,4 ms       1,1 ms  2239,5 ms
+```
+
+Berichtet wird der **Median** der Wiederholungen, nicht das Mittel: Ein einzelner
+Ausreißer verschiebt ihn nicht. Der Kopf nennt Version, Plattform, Backend und
+die Ladezeit der Modelle — zwei Zahlen sind nur vergleichbar, wenn Bauart,
+Backend und Modelle gleich sind.
+
+Einzelne Stufe oder maschinenlesbar:
+
+```bash
+photopersons-bench --config photopersons.toml --stage cluster --json
+```
+
+`cluster` läuft ohne Modell und ohne Bestand auf festen synthetischen Vektoren
+(2000 Stück, fester Startwert) — und liefert bei gleicher Eingabe dieselben
+Gruppen. Was der Lauf **nicht** sagt: nichts über Trefferquoten. Das Gerüst
+misst Dauer, nicht Qualität.
+
 ## Benutzen
 
 ```bash

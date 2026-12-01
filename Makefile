@@ -6,12 +6,14 @@
 #   make models-verify  nur prüfen, nichts laden
 #   make check          fmt, clippy und alle Tests
 #   make fmt            Formatierung anwenden statt nur prüfen
+#   make bench          Durchsatz der Pipeline messen (Median über 3 Läufe)
 #   make run ARGS="detect"   Binary mit der Standard-Konfiguration starten
 #   make clean          Build-Ausgaben entfernen; Modelle bleiben
 #   make distclean      zusätzlich die Modelle entfernen
 #
 # Optionen:  BACKEND=metal|cpu   metal (CoreML) ist der Standard; siehe unten
-#            CONFIG=<pfad>       Konfiguration für `make run`
+#            CONFIG=<pfad>       Konfiguration für `make run` und `make bench`
+#            REPEATS=<n>         Wiederholungen je Benchmark-Stufe (Vorgabe 3)
 #
 # Linux ist vorbereitet, aber nicht ausgebaut: Die Ziele unten brechen mit einer
 # Meldung ab, die nennt, was dort noch fehlt.
@@ -65,6 +67,7 @@ CONFIG ?= photopersons.toml
 # 1,94 s gegen 2,85 s auf der CPU, gleiche Treffer und gleiche Zuversichten.
 # `BACKEND=cpu` baut portabel, wie es der Release-Workflow tut.
 BACKEND ?= metal
+REPEATS ?= 3
 
 RETINAFACE := $(MODEL_DIR)/retinaface_r50.onnx
 RETINAFACE_URL := https://huggingface.co/nakamura196/retinaface-r50-onnx/resolve/main/retinaface_r50.onnx
@@ -117,7 +120,7 @@ endef
 # --- Ziele -----------------------------------------------------------------
 
 .PHONY: all platform-check build models models-verify models-force check fmt \
-        run clean distclean help
+        bench run clean distclean help
 
 all: platform-check build models
 
@@ -163,6 +166,18 @@ check: platform-check
 fmt: platform-check
 	cargo fmt --all
 
+# Durchsatz der Pipeline über einen festen Eingabesatz. Ohne `make models`
+# werden `detect` und `embed` übersprungen und der Grund genannt — das ist ein
+# Ergebnis, kein Fehler. Zwei Zahlen sind nur vergleichbar, wenn Bauart,
+# Backend und Modelle gleich sind; der Kopf der Ausgabe nennt sie.
+bench: platform-check
+ifeq ($(BACKEND),metal)
+	cargo run --release -p photopersons-bench --features coreml -- \
+		--config $(CONFIG) --repeats $(REPEATS)
+else
+	cargo run --release -p photopersons-bench -- --config $(CONFIG) --repeats $(REPEATS)
+endif
+
 run: platform-check build
 	./$(BIN) --config $(CONFIG) $(ARGS)
 
@@ -173,4 +188,4 @@ distclean: clean
 	rm -rf $(MODEL_DIR)
 
 help:
-	@sed -n '2,17p' Makefile | sed 's/^# \{0,1\}//'
+	@sed -n '2,19p' Makefile | sed 's/^# \{0,1\}//'
