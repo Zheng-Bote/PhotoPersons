@@ -41,6 +41,8 @@ references = "assigned"   # assigned = nur benannte Gesichter; all = auch erkann
 [plugins]
 export = ""               # Pfad zu einer Ausgabe-Komponente; leer = JSON
 clustering = ""           # Pfad zu einer Gruppierungs-Komponente; leer = Kern
+embedding = ""            # Pfad zu einer Embedding-Komponente; leer = eingebautes ArcFace
+embedding_model = ""      # Gewichte für die Komponente; leer = der Gast bekommt keine
 fuel = 100000000          # Rechenzeitgrenze je Aufruf
 memory_mb = 64            # Speicher des Gasts
 

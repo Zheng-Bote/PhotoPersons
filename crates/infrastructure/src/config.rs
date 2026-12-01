@@ -510,6 +510,14 @@ pub struct Plugins {
     pub export: String,
     /// Pfad zur Gruppierungs-Komponente; leer = eingebaute Verfahren.
     pub clustering: String,
+    /// Pfad zur Embedding-Komponente; leer = eingebautes ArcFace.
+    pub embedding: String,
+    /// Gewichte für die Embedding-Komponente; leer = der Gast bekommt keine.
+    ///
+    /// Getrennt von `models.embedding`, weil ein Plugin ein anderes Modell
+    /// benutzen darf als der Kern — das ist der Zweck der Kategorie
+    /// (`constitution.md`, Architektur 4).
+    pub embedding_model: String,
     /// Rechenzeitgrenze je Aufruf, in Fuel.
     ///
     /// Eine Obergrenze gegen Endlosschleifen, keine Laufzeitzusage: Wie viel
@@ -524,6 +532,8 @@ impl Default for Plugins {
         Self {
             export: String::new(),
             clustering: String::new(),
+            embedding: String::new(),
+            embedding_model: String::new(),
             fuel: 100_000_000,
             memory_mb: 64,
         }

@@ -77,6 +77,59 @@ Beides ist keine Vermutung, sondern der Zweck der Zahlen — nur eben nie gegen 
 Arbeit kalibriert. Es zu ändern ist eine Entscheidung für das jeweilige
 Kategorie-Feature, nicht für dieses Werkzeug.
 
+## Der Gast, der ein Modell selbst ausführt
+
+Für die Embedding-Kategorie (`embedding-plugin`, #75) war die Frage nicht die Pipeline,
+sondern der Gast: Kann eine WASI-Komponente ein Modell rechnen, und was kostet das?
+
+Gemessen mit derselben Datei, die der Kern benutzt (`arcfaceresnet100-8.onnx`, 248 MB),
+in einer Komponente unter Wasmtime 51, Eingabe `[1, 3, 112, 112] f32`.
+
+| Variante | ms je Gesicht | Speicher | Vektor |
+|---|---|---|---|
+| ort + CoreML (der Kern) | **75,6** | — | Referenz |
+| ort CPU (der Kern portabel) | **137,4** | — | gleich |
+| tract nativ | ~512 | — | nicht verglichen |
+| tract in wasm, **ohne** SIMD | ~3 747 | > 1 GB | gleich |
+| tract in wasm, **mit** SIMD | **~845** | > 1 GB | Kosinusabstand −3 · 10⁻⁷ |
+
+Vier Dinge, die daraus folgen:
+
+1. **Es geht.** `tract-onnx` übersetzt nach `wasm32-wasip2`; die Komponente ist 18,5 MB ohne
+   Gewichte. Der Gast rechnet richtig: derselbe Ausschnitt ergibt denselben Vektor wie der
+   Kern, die größte Einzelabweichung ist 4,7 · 10⁻⁵ — Gleitkommarauschen, keine Abweichung
+   im Verfahren.
+2. **SIMD ist Pflicht, nicht Kür.** Ohne `+simd128` ist der Gast 4,3-mal langsamer (3 747 ms
+   gegen 845 ms). Das ist keine Optimierung, die man später nachholt; ohne sie ist die
+   Kategorie unbrauchbar.
+3. **Speicher ist die harte Grenze.** Bei 1 GB bricht der Gast beim Laden ab, bei 2 GB läuft
+   er. Die Vorgabe `memory_mb = 64` liegt um den Faktor 30 darunter. Ein Gast mit Modell ist
+   mit der heutigen Vorgabe nicht betreibbar — das ist eine Konfigurationsfrage, aber eine,
+   die niemand errät.
+4. **Das Modell geht durch die Grenze.** Die Sandbox gibt dem Gast kein Dateisystem, also
+   reicht der Host die 248 MB als Bytes herein: 1,25 s Ladezeit je Start. Das ist der Preis
+   dafür, dass Gewichte zur Laufzeit aus der Konfiguration kommen (Architektur 4) und nicht
+   in die Komponente wandern.
+
+**Die ABI-Entscheidung folgt daraus, nicht aus dem Tempo.** Weil Dekodieren 35 ms je Foto
+kostet und Ausrichten Geometrie des Kerns ist, bekommt der Gast einen fertigen Ausschnitt
+(37 632 Bytes) statt eines Bildes (bis 10,6 MB). Durch die Grenze kostet er 0,007 ms — die
+Entscheidung ist also nicht knapp, sie ist eindeutig.
+
+### Rot-Probe
+
+Alle sieben Akzeptanzkriterien wurden gegen den Zustand vor ihrer Umsetzung rot gesehen:
+
+| Kriterium | Eingriff | Ergebnis |
+|---|---|---|
+| AC-1 | Verzweigung fest auf den eingebauten Weg | rot |
+| AC-2 | Ausschnittgröße auf 56 statt 112 | rot (9 408 statt 37 632 Bytes) |
+| AC-3 | Längenmeldung ohne Zahlen | rot |
+| AC-4 | Endlichkeitsprüfung abgeschaltet | rot |
+| AC-5 | Normierung entfernt | rot |
+| AC-6 | Fehlertext ohne Plugin-Pfad | rot |
+| AC-7 | `load`-Fehler verschluckt | rot |
+
 ## Grenzen dieser Messung
 
 - **26 Fotos.** Das reicht für den Durchsatz je Einheit, nicht für eine Aussage über

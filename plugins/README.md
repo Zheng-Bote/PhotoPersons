@@ -10,6 +10,7 @@ Hauptprojekt nicht versucht, sie für `wasm32-wasip2` zu bauen.
 | `export-fs/` | Versucht, eine Datei zu schreiben, und muss scheitern — Gegenprobe für die Sandbox |
 | `foreign-abi/` | Bietet eine andere Schnittstelle an — Gegenprobe für die ABI-Prüfung |
 | `cluster-demo/` | Gruppiert über `wit/clusterer.wit` — das Beispiel für eine zweite Kategorie |
+| `embed-demo/` | Prüft die Embedding-Kategorie über `wit/embedder.wit` — kein Modell, kein Embedding |
 
 ## Bauen
 
@@ -18,7 +19,7 @@ Voraussetzung: das Ziel `wasm32-wasip2`.
 ```bash
 rustup target add wasm32-wasip2
 
-for plugin in export-csv export-fs foreign-abi cluster-demo; do
+for plugin in export-csv export-fs foreign-abi cluster-demo embed-demo; do
     ( cd "plugins/$plugin" && cargo build --target wasm32-wasip2 --release )
 done
 ```
@@ -35,6 +36,8 @@ cp plugins/foreign-abi/target/wasm32-wasip2/release/photopersons_plugin_foreign_
    crates/adapter-plugin/fixtures/foreign-abi.wasm
 cp plugins/cluster-demo/target/wasm32-wasip2/release/photopersons_plugin_cluster_demo.wasm \
    crates/adapter-plugin/fixtures/cluster-demo.wasm
+cp plugins/embed-demo/target/wasm32-wasip2/release/photopersons_plugin_embed_demo.wasm \
+   crates/adapter-plugin/fixtures/embed-demo.wasm
 ```
 
 ## Warum die Fixtures eingecheckt sind
@@ -110,6 +113,51 @@ Die Antwort trägt **Gesichtskennungen**. Ein Plugin darf die Liste umsortieren;
 der Kern ordnet über die Kennungen zu. Fehlt ein Gesicht, kommt eines doppelt
 oder ist eines unbekannt, bricht der Lauf ab und nennt es — statt eine Lücke
 still zu schließen.
+
+## Das Embedding-Plugin
+
+`embed-demo/` prüft die dritte Kategorie. Die Schnittstelle ist wieder eine andere
+(`wit/embedder.wit`, Paket `photopersons:embedder@0.1.0`), die Mechanik dieselbe — bis auf
+eine Ausnahme: **Der Gast lebt länger.**
+
+Formatter und Gruppierung bekommen je Aufruf einen frischen `Store`. Ein Embedding-Gast
+nicht: Er lädt Gewichte von hunderten Megabyte, und ein frischer `Store` je Gesicht wäre kein
+Plugin, sondern ein Bremsklotz. Er wird einmal instanziiert und behält seine Sandbox — mit
+denselben Grenzen, aber über die Lebensdauer des Adapters.
+
+```toml
+[plugins]
+embedding = "/pfad/zu/embed-demo.wasm"
+memory_mb = 2048     # ein Gast mit Modell braucht mehr als die Vorgabe
+```
+
+**Was er zu sehen bekommt:** einen ausgerichteten Ausschnitt, 112 × 112 Pixel als RGB-Bytes.
+Kein Bild, keine Pfade, keinen Bestand — Dekodieren und Ausrichten bleiben im Kern. Das ist
+die eigentliche Entscheidung der Kategorie: Zwei Umsetzungen derselben Ausrichtung ergäben
+Vektoren, die sich unterscheiden, ohne dass es jemand merkt.
+
+**Der Preis:** Ein Gast, der ein Modell selbst ausführt, ist rund sechsmal langsamer als der
+Kern (845 ms gegen 137 ms je Gesicht) und braucht über 1 GB Speicher. Der Vektor stimmt
+(Kosinusabstand −3 · 10⁻⁷ gegen den Kern); die Kategorie tauscht Tempo gegen
+Austauschbarkeit. Zahlen und Aufbau stehen in `docs/notes/measurement-2026-12-01.md`.
+
+**Was `embed-demo` nicht ist:** ein Beispiel für ein Embedding. Es rechnet kein Modell,
+sondern streut die Ausschnitt-Bytes in einen Vektor. Es belegt die Schnittstelle und die
+Prüfungen des Hosts. Damit ein Fixture alle Ablehnungen abdeckt, wählt das **erste Byte der
+übergebenen Gewichte** den Fall:
+
+| erstes Byte | Verhalten |
+|---|---|
+| leer oder `0` | gültiger Vektor; der erste Wert trägt die Länge des Ausschnitts |
+| `d` | Vektor falscher Länge |
+| `n` | Vektor mit `NaN` |
+| `z` | Nullvektor |
+| `e` | Meldung als Fehler |
+| `l` | Endlosschleife (prüft die Fuel-Grenze) |
+| `f` | `load` scheitert |
+
+Ein Fixture mit versteckten Fällen wäre ein Test, der sich selbst nicht erklären kann —
+deshalb steht der Schalter hier.
 
 ## Was ein Plugin nicht kann
 
