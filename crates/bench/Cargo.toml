@@ -1,0 +1,30 @@
+[package]
+name = "photopersons-bench"
+description = "Benchmark-Gerüst: Durchsatz der Pipeline über einen festen Eingabesatz"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+photopersons-domain.workspace = true
+photopersons-adapter-scan.workspace = true
+photopersons-adapter-vision.workspace = true
+photopersons-infrastructure.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[features]
+default = []
+# Wie beim CLI-Bau: ohne dieses Feature ist der Benchmark CPU-only, mit ihm
+# benutzt `auto` auf macOS CoreML. Gleiche Zahl ohne gleichen Bau ist keine
+# vergleichbare Zahl (`docs/design/bench.md`).
+coreml = ["photopersons-adapter-vision/coreml"]
+
+[lints]
+workspace = true

@@ -1752,6 +1752,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "photopersons-bench"
+version = "0.1.3"
+dependencies = [
+ "clap",
+ "photopersons-adapter-scan",
+ "photopersons-adapter-vision",
+ "photopersons-domain",
+ "photopersons-infrastructure",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "photopersons-cli"
 version = "0.1.3"
 dependencies = [
