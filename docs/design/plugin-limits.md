@@ -5,6 +5,9 @@ archive-after:
 touches:
   - crates/infrastructure/**
   - crates/cli/**
+  # Der Host wurde mitgeändert: AC-6 verlangt eine Meldung, die die gerissene
+  # Grenze nennt, und die entstand beim Instanziieren im Adapter, nicht im CLI.
+  - crates/adapter-plugin/**
   - photopersons.toml
   - README.md
   - docs/prd/**
@@ -40,8 +43,16 @@ photopersons.toml
 ```
 
 Die Auflösung liegt in `crates/infrastructure`, weil die Konfiguration dort typisiert wird
-(Verfassung, Architektur 7). Der Host (`crates/adapter-plugin`) bleibt unverändert: Er bekommt
-Zahlen und weiß nicht, woher sie stammen — genau wie er nicht weiß, welche Kategorie ihn aufruft.
+(Verfassung, Architektur 7). Der Host (`crates/adapter-plugin`) bekommt weiterhin nur Zahlen und
+weiß nicht, woher sie stammen — genau wie er nicht weiß, welche Kategorie ihn aufruft.
+
+**Eine Ausnahme, die erst ein echter Lauf zeigte.** `WasmEmbedder` ordnete einen Fehler beim
+Instanziieren pauschal als `ForeignInterface` ein. Reißt der Gast dort seine **Speichergrenze**,
+lautete die Meldung „spricht nicht die Schnittstelle …: memory minimum size of 17 pages exceeds
+memory limits" — die richtige Ursache in einem Satz, der nach falschem ABI klingt. Damit AC-6 auch
+für diesen Fall gilt, klassifiziert der Host den Fehler über den Store-Zustand, wie `WasmFormatter`
+es seit `plugin-system` tut. Das ist der Grund, warum `crates/adapter-plugin/**` in `touches`
+steht.
 
 ## Schnittstellen
 

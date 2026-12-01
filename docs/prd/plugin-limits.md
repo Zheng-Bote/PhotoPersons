@@ -5,6 +5,9 @@ archive-after:
 touches:
   - crates/infrastructure/**
   - crates/cli/**
+  # Der Host wurde mitgeändert: AC-6 verlangt eine Meldung, die die gerissene
+  # Grenze nennt, und die entstand beim Instanziieren im Adapter, nicht im CLI.
+  - crates/adapter-plugin/**
   - photopersons.toml
   - README.md
   - docs/prd/**

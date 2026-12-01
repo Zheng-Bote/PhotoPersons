@@ -1,6 +1,7 @@
 {
   "version": 1,
   "entries": {
-    "docs/adr/0001-onnx-runtime-als-erster-backend.md": "69c938e28f27ffcc1941cb17148eaf9076945232cbcd298a6aab4e100ee4925a"
+    "docs/adr/0001-onnx-runtime-als-erster-backend.md": "69c938e28f27ffcc1941cb17148eaf9076945232cbcd298a6aab4e100ee4925a",
+    "docs/adr/0002-grenzen-je-plugin-kategorie.md": "b557876958c3494f4e7e404f70f39f7f77bdf08fa4b5b5d730dcdc1f4e1e13ce"
   }
 }
