@@ -22,36 +22,40 @@ MARKER_BEGIN = "<!-- third-party:begin -->"
 MARKER_END = "<!-- third-party:end -->"
 NOTICE = pathlib.Path(__file__).resolve().parent.parent / "NOTICE"
 
-# Eigene Crates erscheinen nicht als Drittanbieter.
-WORKSPACE = {
-    "photopersons-domain",
-    "photopersons-application",
-    "photopersons-infrastructure",
-    "photopersons-adapter-persistence",
-    "photopersons-adapter-scan",
-    "photopersons-adapter-sqlite",
-    "photopersons-adapter-vision",
-    "photopersons-cli",
-}
-
-
-def packages() -> list[dict]:
+def metadata() -> dict:
     raw = subprocess.run(
         ["cargo", "metadata", "--format-version", "1"],
         check=True,
         capture_output=True,
         text=True,
     ).stdout
-    metadata = json.loads(raw)
+    return json.loads(raw)
+
+
+def workspace_ids(meta: dict) -> set[str]:
+    """Die eigenen Crates.
+
+    Aus `workspace_members` statt aus einer Liste im Quelltext: Eine
+    handgepflegte Liste veraltet, sobald ein Crate dazukommt, und dann stehen
+    die eigenen Crates als Drittanbieter in der NOTICE — mit der Version des
+    letzten Laufs. Genau das war mit `adapter-plugin` und `bench` passiert.
+    """
+    return set(meta.get("workspace_members", []))
+
+
+def packages() -> list[dict]:
+    meta = metadata()
+    own = workspace_ids(meta)
     return sorted(
-        (p for p in metadata["packages"] if p["name"] not in WORKSPACE),
+        (p for p in meta["packages"] if p["id"] not in own),
         key=lambda p: (p["name"].lower(), p["version"]),
     )
 
 
 def render() -> str:
-    lines = [MARKER_BEGIN, "", f"Stand: {len(packages())} Pakete, aus Cargo.lock.", ""]
-    for package in packages():
+    third_party = packages()
+    lines = [MARKER_BEGIN, "", f"Stand: {len(third_party)} Pakete, aus Cargo.lock.", ""]
+    for package in third_party:
         license_text = package.get("license") or "keine Angabe in Cargo.toml"
         lines.append(f"- `{package['name']} {package['version']}` — {license_text}")
     lines.append("")

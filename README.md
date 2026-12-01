@@ -18,11 +18,11 @@ kommen, steht unter [Modelle](#modelle).
 **macOS (Apple Silicon):**
 
 ```bash
-curl -LO https://github.com/Zheng-Bote/PhotoPersons/releases/latest/download/photopersons-0.1.3-aarch64-apple-darwin.tar.gz
+curl -LO https://github.com/Zheng-Bote/PhotoPersons/releases/latest/download/photopersons-0.1.4-aarch64-apple-darwin.tar.gz
 curl -LO https://github.com/Zheng-Bote/PhotoPersons/releases/latest/download/SHA256SUMS
 shasum -a 256 -c SHA256SUMS --ignore-missing
-tar -xzf photopersons-0.1.3-aarch64-apple-darwin.tar.gz
-sudo install -m 755 photopersons-0.1.3-aarch64-apple-darwin/photopersons /usr/local/bin/
+tar -xzf photopersons-0.1.4-aarch64-apple-darwin.tar.gz
+sudo install -m 755 photopersons-0.1.4-aarch64-apple-darwin/photopersons /usr/local/bin/
 ```
 
 Das Binary ist nicht signiert. macOS hängt beim Herunterladen ein
@@ -40,8 +40,8 @@ Programms.
 **Debian und Ubuntu:**
 
 ```bash
-curl -LO https://github.com/Zheng-Bote/PhotoPersons/releases/latest/download/photopersons_0.1.3_amd64.deb
-sudo dpkg -i photopersons_0.1.3_amd64.deb
+curl -LO https://github.com/Zheng-Bote/PhotoPersons/releases/latest/download/photopersons_0.1.4_amd64.deb
+sudo dpkg -i photopersons_0.1.4_amd64.deb
 ```
 
 Das Paket bindet die glibc der Bauumgebung. Auf einem älteren System fehlt eine
@@ -114,7 +114,7 @@ Release-Workflow benutzt:
 ```bash
 cargo build --release --workspace
 tools/package.sh --binary target/release/photopersons \
-                 --version 0.1.3 \
+                 --version 0.1.4 \
                  --target aarch64-apple-darwin \
                  --out dist
 ```
@@ -724,7 +724,12 @@ crates/
   adapter-scan/           Dateisystem: Bilder finden, hashen, lesen
   adapter-vision/         Dekodierung, Vorverarbeitung, ONNX-Inferenz
     fixtures/             Fixture-Modell für die Tests (keine Gewichte)
+  adapter-plugin/         Plugin-Host: lädt WASI-Komponenten unter Wasmtime
   cli/                    Kommandozeile (clap)
+  bench/                  Benchmark-Gerüst (`make bench`)
+
+wit/                      die Plugin-Schnittstellen (formatter, clusterer, embedder)
+plugins/                  Beispiel- und Prüfplugins; eigene Crates außerhalb des Workspace
 ```
 
 Abhängigkeiten zeigen ausschließlich nach innen. `crates/domain/tests/arch.rs`
@@ -741,7 +746,9 @@ Präzedenz stehen in [`AGENTS.md`](AGENTS.md). Gearbeitet wird auf
 ## Lizenz
 
 Apache-2.0; der Text liegt in [`LICENSE`](LICENSE). Bestandteile Dritter und die
-Herkunft der Modelle stehen in [`NOTICE`](NOTICE).
+Herkunft der Modelle stehen in [`NOTICE`](NOTICE). Was sich zwischen zwei
+Versionen geändert hat, steht in [`CHANGELOG.md`](CHANGELOG.md) — die Langfassung
+jeder Version in `docs/notes/release-<version>.md`.
 
 Das Werkzeug ist für nicht-kommerzielle Nutzung vorgesehen. Diese Angabe
 bestimmt die Wahl der Modelle, nicht die Lizenz des Codes: Die verbreiteten

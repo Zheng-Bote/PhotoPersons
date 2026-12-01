@@ -1,6 +1,6 @@
 ---
 feature: plugin-limits
-status: draft
+status: archived
 archive-after:
 touches:
   - crates/infrastructure/**
@@ -13,6 +13,7 @@ touches:
   - docs/prd/**
   - docs/design/**
   - docs/notes/**
+release: 0.1.4
 ---
 
 # Tech Spec — Plugin-Grenzen je Kategorie (`plugin-limits`)

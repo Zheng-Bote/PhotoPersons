@@ -1,6 +1,6 @@
 ---
 feature: embedding-plugin
-status: accepted
+status: archived
 archive-after:
 touches:
   - wit/**
@@ -13,6 +13,7 @@ touches:
   - docs/prd/**
   - docs/design/**
   - docs/notes/**
+release: 0.1.4
 ---
 
 # PRD — Embedding als Plugin-Kategorie (`embedding-plugin`)

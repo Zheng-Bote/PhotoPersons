@@ -435,6 +435,8 @@ fn release_workflow_runs_on_tag_and_publishes() {
 // notes-path-fix AC-1: Der Test füllt die Pfadvorlage des Workflows aus und
 // gleicht sie mit der Datei im Repo ab. Mit dem falschen Ausdruck
 // `release-${TAG#v}.md` wird er rot — das war der Fehler bei v0.1.3.
+//
+// release-zero-one-four AC-6: dieselbe Prüfung für die Notiz dieses Releases.
 #[test]
 fn release_workflow_prefers_the_notes_in_the_repository() {
     let path = workspace_root().join(".github/workflows/release.yml");

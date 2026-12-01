@@ -1,6 +1,6 @@
 ---
 feature: embedding-plugin
-status: draft
+status: archived
 archive-after:
 touches:
   - wit/**
@@ -13,6 +13,7 @@ touches:
   - docs/prd/**
   - docs/design/**
   - docs/notes/**
+release: 0.1.4
 ---
 
 # Tech Spec — Embedding als Plugin-Kategorie (`embedding-plugin`)
