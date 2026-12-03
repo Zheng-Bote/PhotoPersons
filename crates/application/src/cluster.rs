@@ -50,10 +50,8 @@ impl ClusterSummary {
             (Method::Dbscan, Method::Dbscan) | (Method::Hdbscan, Method::Hdbscan)
         )
     }
-}
 
-impl ClusterSummary {
-    /// Ob jede betrachtete Gesicht in einer Gruppe oder als Rauschen gezählt ist.
+    /// Ob jedes betrachtete Gesicht in einer Gruppe oder als Rauschen gezählt ist.
     #[must_use]
     pub const fn is_consistent(&self) -> bool {
         self.noise <= self.faces
@@ -312,7 +310,7 @@ impl<'a> ClusterService<'a> {
 
         // Nach Größe absteigend speichern: Die größte Gruppe bekommt die
         // kleinste Kennung, damit sie beim Ansehen zuerst erscheint.
-        let mut ordered = groups.clone();
+        let mut ordered = groups;
         ordered.sort_by_key(|faces| std::cmp::Reverse(faces.len()));
 
         self.store.replace_clusters(self.model, method, &ordered)?;

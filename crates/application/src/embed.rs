@@ -135,7 +135,7 @@ impl<'a> EmbedService<'a> {
         );
 
         for (path, tasks) in by_photo {
-            let Some(format) = ImageFormat::from_extension(extension(&path)) else {
+            let Some(format) = ImageFormat::from_extension(crate::file_extension(&path)) else {
                 summary.failed += u64::try_from(tasks.len()).unwrap_or(0);
                 tracing::debug!(path = %path, "endung nicht unterstützt");
                 continue;
@@ -198,9 +198,4 @@ impl<'a> EmbedService<'a> {
 
         Ok(summary)
     }
-}
-
-/// Die Endung eines Pfades.
-fn extension(path: &str) -> &str {
-    path.rsplit_once('.').map_or("", |(_, extension)| extension)
 }

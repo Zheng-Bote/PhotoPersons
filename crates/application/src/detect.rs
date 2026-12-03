@@ -138,7 +138,7 @@ impl<'a> DetectService<'a> {
 
             summary.examined += 1;
 
-            let format = ImageFormat::from_extension(extension(&job.path));
+            let format = ImageFormat::from_extension(crate::file_extension(&job.path));
             let Some(format) = format else {
                 summary.failed += 1;
                 tracing::debug!(path = %job.path, "endung nicht unterstützt");
@@ -179,9 +179,4 @@ impl<'a> DetectService<'a> {
 
         Ok(summary)
     }
-}
-
-/// Die Endung eines Pfades in Kleinbuchstaben.
-fn extension(path: &str) -> &str {
-    path.rsplit_once('.').map_or("", |(_, extension)| extension)
 }

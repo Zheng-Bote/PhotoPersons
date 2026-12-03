@@ -501,15 +501,13 @@ where
         let Some(point) = chosen else { break };
 
         in_tree[point] = true;
-        if point != 0 || edges.is_empty() {
-            // Die erste Aufnahme ist der Startpunkt und keine Kante.
-            if point != 0 {
-                edges.push(Edge {
-                    left: best[point].1,
-                    right: point,
-                    weight: best[point].0,
-                });
-            }
+        // Die erste Aufnahme ist der Startpunkt (`0`) und keine Kante.
+        if point != 0 {
+            edges.push(Edge {
+                left: best[point].1,
+                right: point,
+                weight: best[point].0,
+            });
         }
 
         for other in 0..n {

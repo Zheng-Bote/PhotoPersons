@@ -1772,7 +1772,6 @@ version = "0.1.4"
 dependencies = [
  "clap",
  "image",
- "photopersons-adapter-persistence",
  "photopersons-adapter-plugin",
  "photopersons-adapter-scan",
  "photopersons-adapter-sqlite",
@@ -1797,6 +1796,7 @@ name = "photopersons-infrastructure"
 version = "0.1.4"
 dependencies = [
  "serde",
+ "tempfile",
  "toml 0.8.23",
  "tracing",
  "tracing-subscriber",

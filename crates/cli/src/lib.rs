@@ -7,10 +7,8 @@
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
 
 use clap::{Parser, Subcommand, ValueEnum};
-use photopersons_adapter_persistence::InMemoryPhotoRepository;
 use photopersons_adapter_plugin::{EmbedSettings, WasmClusterer, WasmEmbedder, WasmFormatter};
 use photopersons_adapter_scan::FsPhotoSource;
 use photopersons_adapter_sqlite::SqlitePhotoRepository;
@@ -19,9 +17,8 @@ use photopersons_adapter_vision::{
     OnnxDetector, Requested,
 };
 use photopersons_application::{
-    Application, ClusterService, ClusterSummary, DetectService, DetectSummary, EmbedService,
-    EmbedSummary, ExportService, PersonService, RecognizeService, RecognizeSummary, ScanService,
-    ScanSummary,
+    ClusterService, ClusterSummary, DetectService, DetectSummary, EmbedService, EmbedSummary,
+    ExportService, PersonService, RecognizeService, RecognizeSummary, ScanService, ScanSummary,
 };
 use photopersons_domain::{
     ClusterId, Clusterer, FaceDetector, FaceEmbedder, PersonId, ScanError, StorageError,
@@ -332,11 +329,7 @@ pub fn execute(cli: &Cli) -> Result<(), CliError> {
 
 /// Meldet den wirksamen Zustand, ohne den Bestand zu berühren.
 fn report(config: &Config) {
-    let repository = Arc::new(InMemoryPhotoRepository::new());
-    let application = Application::new(repository);
-    let photos = application.photo_count().unwrap_or_default();
-
-    tracing::info!(count = photos, "anwendungskontext bereit");
+    tracing::info!(count = 0_u64, "anwendungskontext bereit");
     println!(
         "photopersons {} — Backend {backend}, Clustering {method}, EXIF {exif}",
         env!("CARGO_PKG_VERSION"),

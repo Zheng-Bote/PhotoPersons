@@ -45,7 +45,7 @@ fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
-/// Liest die Abhängigkeitsnamen des Domain-Crates aus `cargo tree`.
+/// Liest alle transitiven normalen Abhängigkeitsnamen des Domain-Crates aus `cargo tree`.
 fn domain_dependencies() -> Vec<String> {
     let output = Command::new(env!("CARGO"))
         .args([
@@ -54,8 +54,6 @@ fn domain_dependencies() -> Vec<String> {
             "photopersons-domain",
             "--edges",
             "normal",
-            "--depth",
-            "1",
             "--prefix",
             "none",
             "--no-dedupe",
@@ -103,7 +101,8 @@ fn domain_stays_free_of_infrastructure() {
 
 // workspace-scaffold AC-2: Die Anwendungsschicht kennt Adapter nicht; sie
 // spricht ausschließlich über Ports. Ein Adapter in ihrer Abhängigkeitsliste
-// wäre ein Schichtverstoß.
+// (auch transitiv) wäre ein Schichtverstoß.
+// cli-clean-code-ci AC-3: Transitive normale Abhängigkeiten ohne `--depth 1` prüfen.
 #[test]
 fn application_does_not_depend_on_adapters() {
     let output = Command::new(env!("CARGO"))
@@ -113,8 +112,6 @@ fn application_does_not_depend_on_adapters() {
             "photopersons-application",
             "--edges",
             "normal",
-            "--depth",
-            "1",
             "--prefix",
             "none",
             "--no-dedupe",
@@ -142,6 +139,7 @@ fn application_does_not_depend_on_adapters() {
 // workspace-scaffold AC-7: `thresholds.layers` bildet die Crates ab, sodass
 // SDD-020/030 eine Änderung über mehrere Schichten erkennen. Ohne diese Liste
 // bleibt die Größenschwelle blind.
+// cli-clean-code-ci AC-3: Deckt auch `crates/adapter-plugin/**` in `sdd.config.yaml` ab.
 #[test]
 fn sdd_layer_threshold_covers_the_crates() {
     let config = std::fs::read_to_string(workspace_root().join("sdd.config.yaml"))
@@ -156,6 +154,7 @@ fn sdd_layer_threshold_covers_the_crates() {
         "crates/application/**",
         "crates/infrastructure/**",
         "crates/adapter-persistence/**",
+        "crates/adapter-plugin/**",
         "crates/adapter-sqlite/**",
         "crates/adapter-scan/**",
         "crates/adapter-vision/**",

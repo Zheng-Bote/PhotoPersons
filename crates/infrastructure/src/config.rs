@@ -906,15 +906,12 @@ fn offending_field(error: &toml::de::Error, raw: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write as _;
 
-    fn temp_file(name: &str, content: &str) -> PathBuf {
-        let mut path = std::env::temp_dir();
-        path.push(format!("photopersons-{name}-{}.toml", std::process::id()));
-        let mut file = fs::File::create(&path).expect("Testdatei anlegen");
-        file.write_all(content.as_bytes())
-            .expect("Testdatei füllen");
-        path
+    fn temp_file(name: &str, content: &str) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().expect("Testverzeichnis anlegen");
+        let path = dir.path().join(format!("{name}.toml"));
+        fs::write(&path, content).expect("Testdatei füllen");
+        (dir, path)
     }
 
     // workspace-scaffold AC-3: Ohne Datei gelten sichere Defaults.
@@ -929,7 +926,7 @@ mod tests {
     // workspace-scaffold AC-3: Eine gültige Datei wird geladen und typisiert.
     #[test]
     fn valid_file_is_loaded() {
-        let path = temp_file(
+        let (_dir, path) = temp_file(
             "valid",
             r#"
 [metadata]
@@ -942,13 +939,12 @@ backend = "metal"
         let config = Config::load(&path).expect("gültige Konfiguration");
         assert!(config.metadata.enable_exif);
         assert_eq!(config.inference.backend, Backend::Metal);
-        let _ = fs::remove_file(path);
     }
 
     // workspace-scaffold AC-3: Ungültige Werte nennen Datei und Feld.
     #[test]
     fn invalid_value_names_file_and_field() {
-        let path = temp_file(
+        let (_dir, path) = temp_file(
             "invalid",
             r"
 [clustering]
@@ -959,14 +955,13 @@ threshold = 9.5
         let message = error.to_string();
         assert!(message.contains("invalid"), "{message}");
         assert!(message.contains("clustering.threshold"), "{message}");
-        let _ = fs::remove_file(path);
     }
 
     // workspace-scaffold AC-3: Unbekannte Felder werden nicht stillschweigend
     // geschluckt, sondern mit Feldnamen gemeldet.
     #[test]
     fn unknown_field_names_the_field() {
-        let path = temp_file(
+        let (_dir, path) = temp_file(
             "unknown",
             r"
 [inference]
@@ -977,14 +972,13 @@ quantum_acceleration = true
         let message = error.to_string();
         assert!(message.contains("unknown"), "{message}");
         assert!(message.contains("quantum_acceleration"), "{message}");
-        let _ = fs::remove_file(path);
     }
 
     // detector-accuracy AC-3: Ein unbekannter Wert für `confidence` oder
     // `channel_order` wird gemeldet, mit Datei und Feld.
     #[test]
     fn unknown_detector_choice_names_file_and_field() {
-        let path = temp_file(
+        let (_dir, path) = temp_file(
             "detector-confidence",
             r#"
 [detector]
@@ -995,9 +989,8 @@ confidence = "sigmoid"
         let message = error.to_string();
         assert!(message.contains("detector-confidence"), "{message}");
         assert!(message.contains("confidence"), "{message}");
-        let _ = fs::remove_file(path);
 
-        let path = temp_file(
+        let (_dir, path) = temp_file(
             "detector-channel",
             r#"
 [detector]
@@ -1008,7 +1001,6 @@ channel_order = "ycbcr"
         let message = error.to_string();
         assert!(message.contains("detector-channel"), "{message}");
         assert!(message.contains("channel_order"), "{message}");
-        let _ = fs::remove_file(path);
     }
 
     // detector-accuracy AC-3 / face-embedding AC-4: Werte außerhalb ihres
@@ -1035,11 +1027,10 @@ channel_order = "ycbcr"
                 "detector.std",
             ),
         ] {
-            let path = temp_file(name, body);
+            let (_dir, path) = temp_file(name, body);
             let error = Config::load(&path).expect_err(name);
             let message = error.to_string();
             assert!(message.contains(field), "{name}: {message}");
-            let _ = fs::remove_file(path);
         }
     }
 
@@ -1047,7 +1038,7 @@ channel_order = "ycbcr"
     // Konfiguration — nicht aus stillen Vorgaben im Code.
     #[test]
     fn clustering_parameters_are_read_from_the_file() {
-        let path = temp_file(
+        let (_dir, path) = temp_file(
             "clustering",
             "[clustering]\nmethod = \"dbscan\"\nthreshold = 0.3\nmin_points = 2\nmin_cluster_size = 4\n",
         );
@@ -1056,7 +1047,6 @@ channel_order = "ycbcr"
         assert!((config.clustering.threshold - 0.3).abs() < 1e-6);
         assert_eq!(config.clustering.min_points, 2);
         assert_eq!(config.clustering.min_cluster_size, 4);
-        let _ = fs::remove_file(path);
     }
 
     #[test]
@@ -1087,21 +1077,19 @@ channel_order = "ycbcr"
     // face-recognition AC-9: Die weitere Variante ist wählbar.
     #[test]
     fn reference_scope_is_read_from_the_file() {
-        let path = temp_file("recognition-scope", "[recognition]\nreferences = \"all\"\n");
+        let (_dir, path) = temp_file("recognition-scope", "[recognition]\nreferences = \"all\"\n");
         let config = Config::load(&path).expect("gültige Konfiguration");
-        let _ = fs::remove_file(&path);
         assert_eq!(config.recognition.references, ReferenceScope::All);
     }
 
     // face-recognition AC-1: Die Schwelle kommt aus der Datei.
     #[test]
     fn recognition_threshold_is_read_from_the_file() {
-        let path = temp_file(
+        let (_dir, path) = temp_file(
             "recognition-threshold",
             "[recognition]\nthreshold = 0.55\nambiguity_margin = 0.05\n",
         );
         let config = Config::load(&path).expect("gültige Konfiguration");
-        let _ = fs::remove_file(&path);
         assert!((config.recognition.threshold - 0.55).abs() < f32::EPSILON);
         assert!((config.recognition.ambiguity_margin - 0.05).abs() < f32::EPSILON);
     }
@@ -1110,9 +1098,8 @@ channel_order = "ycbcr"
     // abgelehnt.
     #[test]
     fn recognition_threshold_out_of_range_names_the_field() {
-        let path = temp_file("recognition-range", "[recognition]\nthreshold = 3.5\n");
+        let (_dir, path) = temp_file("recognition-range", "[recognition]\nthreshold = 3.5\n");
         let error = Config::load(&path).expect_err("unbrauchbarer Wert");
-        let _ = fs::remove_file(&path);
         let message = error.to_string();
         assert!(message.contains("recognition.threshold"), "{message}");
     }
@@ -1121,9 +1108,8 @@ channel_order = "ycbcr"
     // vergiften und wird deshalb abgelehnt.
     #[test]
     fn recognition_threshold_must_be_finite() {
-        let path = temp_file("recognition-nan", "[recognition]\nthreshold = nan\n");
+        let (_dir, path) = temp_file("recognition-nan", "[recognition]\nthreshold = nan\n");
         let error = Config::load(&path).expect_err("unbrauchbarer Wert");
-        let _ = fs::remove_file(&path);
         let message = error.to_string();
         assert!(message.contains("recognition.threshold"), "{message}");
     }
@@ -1131,12 +1117,11 @@ channel_order = "ycbcr"
     // face-recognition AC-1: Auch der Spielraum wird geprüft.
     #[test]
     fn recognition_margin_out_of_range_names_the_field() {
-        let path = temp_file(
+        let (_dir, path) = temp_file(
             "recognition-margin",
             "[recognition]\nambiguity_margin = -1.0\n",
         );
         let error = Config::load(&path).expect_err("unbrauchbarer Wert");
-        let _ = fs::remove_file(&path);
         let message = error.to_string();
         assert!(
             message.contains("recognition.ambiguity_margin"),
@@ -1148,23 +1133,21 @@ channel_order = "ycbcr"
     fn clustering_fallback_value_is_validated() {
         // clustering-fallback AC-5: Ein Wert von 1 ist weder ein sinnvoller
         // Rückfall noch "aus"; er wird mit Feldnamen abgelehnt.
-        let path = temp_file("hdbscan-min-faces", "[clustering]\nhdbscan_min_faces = 1\n");
+        let (_dir, path) = temp_file("hdbscan-min-faces", "[clustering]\nhdbscan_min_faces = 1\n");
         let error = Config::load(&path).expect_err("unbrauchbarer Wert");
         let message = error.to_string();
         assert!(
             message.contains("clustering.hdbscan_min_faces"),
             "{message}"
         );
-        let _ = fs::remove_file(path);
 
         // 0 und 200 sind gültig.
         for (name, body) in [
             ("fallback-off", "[clustering]\nhdbscan_min_faces = 0\n"),
             ("fallback-on", "[clustering]\nhdbscan_min_faces = 200\n"),
         ] {
-            let path = temp_file(name, body);
+            let (_dir, path) = temp_file(name, body);
             Config::load(&path).expect(name);
-            let _ = fs::remove_file(path);
         }
     }
 
@@ -1178,14 +1161,13 @@ channel_order = "ycbcr"
 
     #[test]
     fn unknown_clustering_method_is_rejected() {
-        let path = temp_file(
+        let (_dir, path) = temp_file(
             "clustering-method",
             "[clustering]\nmethod = \"agglomerative\"\n",
         );
         let error = Config::load(&path).expect_err("unbekanntes Verfahren");
         let message = error.to_string();
         assert!(message.contains("method"), "{message}");
-        let _ = fs::remove_file(path);
     }
 
     // face-embedding AC-4: Die Voreinstellung des Embedding-Modells ist die
@@ -1201,7 +1183,7 @@ channel_order = "ycbcr"
 
     #[test]
     fn zero_embedding_std_is_rejected() {
-        let path = temp_file(
+        let (_dir, path) = temp_file(
             "embedding-std",
             r"
 [embedding]
@@ -1211,7 +1193,6 @@ std = [127.5, 0.0, 127.5]
         let error = Config::load(&path).expect_err("Streuung null");
         let message = error.to_string();
         assert!(message.contains("embedding.std"), "{message}");
-        let _ = fs::remove_file(path);
     }
 
     // detector-accuracy AC-4: Die Defaults entsprechen der Referenzfamilie.
@@ -1231,7 +1212,7 @@ std = [127.5, 0.0, 127.5]
     // gelesen; die Auswahl ist keine stille Annahme.
     #[test]
     fn detector_choices_are_read_from_the_file() {
-        let path = temp_file(
+        let (_dir, path) = temp_file(
             "detector-choices",
             r#"
 [detector]
@@ -1242,13 +1223,13 @@ channel_order = "rgb"
         let config = Config::load(&path).expect("gültige Konfiguration");
         assert_eq!(config.detector.confidence, Confidence::Logits);
         assert_eq!(config.detector.channel_order, Channel::Rgb);
-        let _ = fs::remove_file(path);
     }
 
     // workspace-scaffold AC-3: Eine fehlende Datei meldet den Pfad.
     #[test]
     fn missing_file_names_the_path() {
-        let path = std::env::temp_dir().join("photopersons-gibt-es-nicht.toml");
+        let dir = tempfile::tempdir().expect("Testverzeichnis");
+        let path = dir.path().join("photopersons-gibt-es-nicht.toml");
         let error = Config::load(&path).expect_err("Datei fehlt");
         assert!(
             error
@@ -1325,27 +1306,12 @@ channel_order = "rgb"
             assert!(message.contains(field), "{name}: {message}");
         }
     }
-}
-
-#[cfg(test)]
-mod plugin_tests {
-    use super::*;
-
-    fn temp_file(name: &str, content: &str) -> PathBuf {
-        use std::io::Write as _;
-        let mut path = std::env::temp_dir();
-        path.push(format!("photopersons-{name}-{}.toml", std::process::id()));
-        let mut file = fs::File::create(&path).expect("Testdatei anlegen");
-        file.write_all(content.as_bytes())
-            .expect("Testdatei füllen");
-        path
-    }
 
     // clustering-plugin AC-5: Der Pfad zur Gruppierungs-Komponente wird gelesen;
     // ohne Eintrag bleibt die Kategorie leer und der eingebaute Weg gilt.
     #[test]
     fn clustering_plugin_path_is_read_from_the_file() {
-        let path = temp_file(
+        let (_dir, path) = temp_file(
             "clustering-plugin",
             r#"
 [plugins]
@@ -1364,7 +1330,7 @@ memory_mb = 256
     // Laden abgelehnt — nicht erst beim ersten Lauf.
     #[test]
     fn clustering_plugin_without_memory_is_rejected() {
-        let path = temp_file(
+        let (_dir, path) = temp_file(
             "clustering-memory",
             r#"
 [plugins]

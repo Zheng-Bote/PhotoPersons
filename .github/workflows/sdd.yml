@@ -77,3 +77,33 @@ jobs:
       # dass Debug-Bau oder Tests etwas merkten.
       - name: Release-Bau
         run: cargo build --release --workspace
+
+  audit-and-coverage:
+    name: audit & coverage
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ort
+          key: ort-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ort-${{ runner.os }}-
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit,cargo-llvm-cov
+
+      # Sicherheitslücken in Abhängigkeiten sichtbar machen.
+      - name: Cargo Audit
+        run: cargo audit
+
+      # Testabdeckung über den Workspace messen (constitution.md, Strikte Regeln 5).
+      - name: Testabdeckung
+        run: cargo llvm-cov --workspace --all-targets --summary-only
