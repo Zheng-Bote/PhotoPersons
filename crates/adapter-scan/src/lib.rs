@@ -58,8 +58,7 @@ impl PhotoSource for FsPhotoSource {
             let walker = WalkDir::new(path).follow_links(false).into_iter();
             // Die Wurzel selbst wird nie ausgefiltert: Ein Aufruf mit einem
             // versteckten Verzeichnis (etwa `~/.fotos`) ist eine bewusste Wahl.
-            for entry in walker.filter_entry(|entry| entry.depth() == 0 || !is_hidden(entry.path()))
-            {
+            for entry in walker.filter_entry(|entry| entry.depth() == 0 || !is_hidden(entry)) {
                 let entry = match entry {
                     Ok(entry) => entry,
                     Err(error) => {
@@ -129,12 +128,15 @@ fn has_image_extension(path: &Path) -> bool {
 /// Verbirgt Verzeichnisse, die mit einem Punkt beginnen.
 ///
 /// `Examples/.git` und ähnliche Ordner enthalten keine Fotos, kosten aber
-/// Laufzeit. Bewusst nur Verzeichnisse: Eine Bilddatei namens `.foto.jpg` soll
-/// gefunden werden.
-fn is_hidden(path: &Path) -> bool {
-    path.file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| name.starts_with('.') && path.is_dir())
+/// Laufzeit. Bewusst nur Verzeichnisse über `entry.file_type()` ohne extra
+/// `stat()` und ohne Symlink-Verfolgung: Eine Bilddatei namens `.foto.jpg`
+/// soll gefunden werden.
+fn is_hidden(entry: &walkdir::DirEntry) -> bool {
+    entry.file_type().is_dir()
+        && entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with('.'))
 }
 
 /// Macht einen Pfad absolut, ohne symbolische Verknüpfungen aufzulösen.

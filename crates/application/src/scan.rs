@@ -7,8 +7,11 @@
 //! Testdoppel, ohne dass eine Zeile angepasst wird.
 
 use photopersons_domain::{
-    HashOutcome, PhotoRepository, PhotoSource, ScanError, SourceFile, StoredFile,
+    HashOutcome, PhotoRepository, PhotoSource, ScanBatchEntry, ScanError, SourceFile,
 };
+
+/// Standardgröße eines Scan-Chunks für Hashen und Batch-Persistierung.
+pub const DEFAULT_CHUNK_SIZE: usize = 256;
 
 /// Ergebnis eines Scanlaufs.
 ///
@@ -43,11 +46,14 @@ impl ScanSummary {
 pub struct ScanService<'a> {
     source: &'a dyn PhotoSource,
     photos: &'a dyn PhotoRepository,
+    chunk_size: usize,
 }
 
 impl std::fmt::Debug for ScanService<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ScanService").finish_non_exhaustive()
+        f.debug_struct("ScanService")
+            .field("chunk_size", &self.chunk_size)
+            .finish_non_exhaustive()
     }
 }
 
@@ -55,15 +61,25 @@ impl<'a> ScanService<'a> {
     /// Verdrahtet Quelle und Bestand.
     #[must_use]
     pub const fn new(source: &'a dyn PhotoSource, photos: &'a dyn PhotoRepository) -> Self {
-        Self { source, photos }
+        Self {
+            source,
+            photos,
+            chunk_size: DEFAULT_CHUNK_SIZE,
+        }
     }
 
-    /// Durchläuft die Wurzeln und schreibt den Bestand fort.
+    /// Überschreibt die Chunk-Größe für Hashen und Batch-Persistierung.
+    #[must_use]
+    pub const fn with_chunk_size(mut self, chunk_size: usize) -> Self {
+        self.chunk_size = if chunk_size == 0 { 1 } else { chunk_size };
+        self
+    }
+
+    /// Durchläuft die Wurzeln und schreibt den Bestand chunkweise fort.
     ///
-    /// Geschrieben wird je Datei, sobald ihre Prüfsumme feststeht. Ein Abbruch
-    /// hinterlässt deshalb einen gültigen Bestand: Was geschrieben ist, bleibt;
-    /// was fehlt, holt der nächste Lauf nach. Ein Lauf über bereits erfasste,
-    /// unveränderte Dateien liest sie nicht erneut.
+    /// Jeder Chunk wird gehasht und anschließend geschlossen persistiert. Ein
+    /// Abbruch hinterlässt deshalb einen gültigen Bestand: Alle bisher
+    /// geschriebenen Chunks bleiben; was fehlt, holt der nächste Lauf nach.
     ///
     /// # Errors
     ///
@@ -84,10 +100,7 @@ impl<'a> ScanService<'a> {
                     summary.unchanged += 1;
                     tracing::debug!(path = %file.path, "unverändert");
                 }
-                Some(_) => {
-                    summary.changed += 1;
-                    candidates.push((file, true));
-                }
+                Some(_) => candidates.push((file, true)),
                 None => candidates.push((file, false)),
             }
         }
@@ -95,47 +108,45 @@ impl<'a> ScanService<'a> {
         tracing::info!(
             candidates = candidates.len(),
             unchanged = summary.unchanged,
+            chunk_size = self.chunk_size,
             "prüfsummen werden berechnet"
         );
 
-        let outcomes = self.source.hash_all(
-            &candidates
-                .iter()
-                .map(|(file, _)| file.clone())
-                .collect::<Vec<_>>(),
-        );
+        for chunk in candidates.chunks(self.chunk_size) {
+            let chunk_files: Vec<SourceFile> = chunk.iter().map(|(file, _)| file.clone()).collect();
+            let outcomes = self.source.hash_all(&chunk_files);
+            let mut batch = Vec::with_capacity(chunk.len());
 
-        for ((file, known_path), outcome) in candidates.iter().zip(outcomes) {
-            match outcome {
-                HashOutcome::Failed { path, reason } => {
-                    summary.failed += 1;
-                    // Der Pfad steht nur im ausführlichen Log: Im Standardfall
-                    // enthält ein Protokoll keine Namen aus dem Dateisystem
-                    // (constitution.md, Security 3).
-                    tracing::warn!(reason = %reason, "datei nicht lesbar");
-                    tracing::debug!(path = %path, "betroffener pfad");
-                }
-                HashOutcome::Hashed(digest) => {
-                    let content_known = self.photos.find_by_digest(&digest)?.is_some();
-                    let photo = self.photos.upsert_photo(&digest, file.size_bytes)?;
-                    self.photos.save_file(&StoredFile::new(
-                        file.path.clone(),
-                        photo,
-                        file.size_bytes,
-                        file.modified,
-                    ))?;
-
-                    if *known_path {
-                        // Bereits als geändert gezählt.
-                        tracing::debug!(path = %file.path, "geändert");
-                    } else if content_known {
-                        summary.duplicates += 1;
-                        tracing::debug!(path = %file.path, "duplikat");
-                    } else {
-                        summary.added += 1;
-                        tracing::debug!(path = %file.path, "neu aufgenommen");
+            for ((file, known_path), outcome) in chunk.iter().zip(outcomes) {
+                match outcome {
+                    HashOutcome::Failed { path, reason } => {
+                        summary.failed += 1;
+                        // Der Pfad steht nur im ausführlichen Log: Im Standardfall
+                        // enthält ein Protokoll keine Namen aus dem Dateisystem
+                        // (constitution.md, Security 3).
+                        tracing::warn!(reason = %reason, "datei nicht lesbar");
+                        tracing::debug!(path = %path, "betroffener pfad");
+                    }
+                    HashOutcome::Hashed(digest) => {
+                        tracing::debug!(
+                            path = %file.path,
+                            changed = *known_path,
+                            "datei gehasht"
+                        );
+                        batch.push(ScanBatchEntry {
+                            file: file.clone(),
+                            digest,
+                            known_path: *known_path,
+                        });
                     }
                 }
+            }
+
+            if !batch.is_empty() {
+                let outcome = self.photos.save_scan_batch(&batch)?;
+                summary.added += outcome.added;
+                summary.changed += outcome.changed;
+                summary.duplicates += outcome.duplicates;
             }
         }
 

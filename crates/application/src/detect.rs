@@ -31,6 +31,8 @@ pub struct DetectSummary {
 pub enum DetectError {
     /// Der Bestand war nicht erreichbar.
     Storage(StorageError),
+    /// Das Detektormodell war nicht verfügbar.
+    Vision(VisionError),
     /// Ein Foto konnte nicht gelesen werden; der Lauf endet hier, weil ohne
     /// Datei kein Bild zu untersuchen ist.
     Read {
@@ -45,6 +47,7 @@ impl std::fmt::Display for DetectError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Storage(error) => write!(f, "{error}"),
+            Self::Vision(error) => write!(f, "{error}"),
             Self::Read { path, reason } => write!(f, "Nicht lesbar: {path} ({reason})"),
         }
     }
@@ -55,6 +58,12 @@ impl std::error::Error for DetectError {}
 impl From<StorageError> for DetectError {
     fn from(value: StorageError) -> Self {
         Self::Storage(value)
+    }
+}
+
+impl From<VisionError> for DetectError {
+    fn from(value: VisionError) -> Self {
+        Self::Vision(value)
     }
 }
 
@@ -154,9 +163,7 @@ impl<'a> DetectService<'a> {
                     if matches!(error, VisionError::ModelUnavailable(_)) {
                         // Ein fehlendes Modell ist kein Bildproblem: Der Lauf
                         // würde bei jedem Foto erneut scheitern.
-                        return Err(DetectError::Storage(StorageError::Unavailable(
-                            error.to_string(),
-                        )));
+                        return Err(DetectError::Vision(error));
                     }
                 }
             }

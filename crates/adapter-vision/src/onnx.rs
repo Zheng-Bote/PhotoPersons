@@ -19,7 +19,7 @@ use crate::decode::{DecodedImage, decode};
 use crate::preprocess::{ChannelOrder, ModelBox, prepare};
 use crate::retinaface::non_maximum_suppression;
 use crate::retinaface::{
-    AnchorConfig, ConfidenceMode, Detection, anchors, decode as decode_detections,
+    Anchor, AnchorConfig, ConfidenceMode, Detection, anchors, decode as decode_detections,
 };
 
 /// Einstellungen des Detektors.
@@ -129,6 +129,7 @@ pub(crate) fn load_session(
 pub struct OnnxDetector {
     session: Mutex<Session>,
     settings: DetectorSettings,
+    cached_anchors: Vec<Anchor>,
     model: ModelName,
     path: PathBuf,
     selected: Selected,
@@ -172,10 +173,12 @@ impl OnnxDetector {
 
         let selected = backend::resolve(settings.backend)?;
         let session = load_session(path, selected, max_bytes)?;
+        let cached_anchors = anchors(settings.size, settings.size, &settings.anchors);
 
         debug!(
             model = model.as_str(),
             size = settings.size,
+            anchors = cached_anchors.len(),
             backend = %selected,
             threads = bounded_session_threads(),
             "detektor geladen"
@@ -184,10 +187,17 @@ impl OnnxDetector {
         Ok(Self {
             session: Mutex::new(session),
             settings,
+            cached_anchors,
             model,
             path: path.to_path_buf(),
             selected,
         })
+    }
+
+    /// Anzahl der beim Laden vorberechneten Anker.
+    #[must_use]
+    pub fn anchor_count(&self) -> usize {
+        self.cached_anchors.len()
     }
 
     /// Das geladene Modell.
@@ -267,15 +277,10 @@ impl OnnxDetector {
             "modellausgabe gelesen"
         );
 
-        let expected = anchors(
-            self.settings.size,
-            self.settings.size,
-            &self.settings.anchors,
-        );
         let detections = decode_detections(
             &locations,
             &confidences,
-            &expected,
+            &self.cached_anchors,
             self.settings.anchors.variance,
             self.settings.score_threshold,
             self.settings.confidence,

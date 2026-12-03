@@ -120,3 +120,29 @@ fn embedding_matches_the_configured_dimensions() {
     let sum_of_squares: f32 = embedding.values().iter().map(|value| value * value).sum();
     assert!((sum_of_squares - 1.0).abs() < 1e-4, "{sum_of_squares}");
 }
+
+// cli-pipeline-correctness AC-6: `embed_batch` liefert für mehrere Gesichter
+// desselben Bildes alle Embeddings aus einem einzigen Dekodiervorgang und
+// lehnt ein Gesicht ohne Landmarken einzeln ab, ohne die anderen zu verlieren.
+#[test]
+fn embed_batch_decodes_multi_face_photo_once() {
+    let embedder = ArcFaceEmbedder::load(fixture(), settings()).expect("Modell laden");
+    let bytes = face_image();
+    let valid =
+        photopersons_domain::DetectedFace::new(FaceBox::new(40, 60, 120, 110).expect("Box"), 0.99)
+            .with_landmarks(face_landmarks());
+    let without_landmarks =
+        photopersons_domain::DetectedFace::new(FaceBox::new(10, 10, 40, 40).expect("Box"), 0.8);
+
+    let results = embedder.embed_batch(
+        ImageRef::new(&bytes, ImageFormat::Png),
+        &[valid, without_landmarks, valid],
+    );
+    assert_eq!(results.len(), 3);
+    assert!(results[0].is_ok(), "{:?}", results[0]);
+    assert!(
+        results[1].is_err(),
+        "ohne Landmarken muss einzeln scheitern"
+    );
+    assert!(results[2].is_ok(), "{:?}", results[2]);
+}

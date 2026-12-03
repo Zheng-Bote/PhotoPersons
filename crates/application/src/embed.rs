@@ -40,12 +40,15 @@ pub struct EmbedSummary {
 pub enum EmbedError {
     /// Der Bestand war nicht erreichbar.
     Storage(StorageError),
+    /// Das Embedding-Modell oder -Plugin war nicht verfügbar.
+    Vision(VisionError),
 }
 
 impl std::fmt::Display for EmbedError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Storage(error) => write!(f, "{error}"),
+            Self::Vision(error) => write!(f, "{error}"),
         }
     }
 }
@@ -55,6 +58,12 @@ impl std::error::Error for EmbedError {}
 impl From<StorageError> for EmbedError {
     fn from(value: StorageError) -> Self {
         Self::Storage(value)
+    }
+}
+
+impl From<VisionError> for EmbedError {
+    fn from(value: VisionError) -> Self {
+        Self::Vision(value)
     }
 }
 
@@ -151,12 +160,16 @@ impl<'a> EmbedService<'a> {
                 }
             };
 
-            for task in tasks {
-                // Die Landmarken sind der Grund, warum dieses Gesicht im
-                // Vorrat steht; der Bereich dient nur der Vollständigkeit.
-                let face = DetectedFace::new(task.area, 1.0).with_landmarks(task.landmarks);
+            let faces: Vec<DetectedFace> = tasks
+                .iter()
+                .map(|task| DetectedFace::new(task.area, 1.0).with_landmarks(task.landmarks))
+                .collect();
+            let results = self
+                .embedder
+                .embed_batch(ImageRef::new(&bytes, format), &faces);
 
-                match self.embedder.embed(ImageRef::new(&bytes, format), &face) {
+            for (task, result) in tasks.into_iter().zip(results) {
+                match result {
                     Ok(embedding) => {
                         self.store.save_embedding(task.face, &model, &embedding)?;
                         summary.stored += 1;
@@ -168,9 +181,7 @@ impl<'a> EmbedService<'a> {
                         if matches!(error, VisionError::ModelUnavailable(_)) {
                             // Ein fehlendes Modell würde bei jedem Gesicht
                             // erneut scheitern; der Lauf endet hier.
-                            return Err(EmbedError::Storage(StorageError::Unavailable(
-                                error.to_string(),
-                            )));
+                            return Err(EmbedError::Vision(error));
                         }
                     }
                 }

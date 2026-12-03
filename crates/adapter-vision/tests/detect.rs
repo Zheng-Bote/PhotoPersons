@@ -276,3 +276,13 @@ fn oversized_model_file_is_rejected_and_threads_are_bounded() {
         photopersons_adapter_vision::MAX_SESSION_THREADS
     );
 }
+
+// cli-pipeline-correctness AC-6: OnnxDetector berechnet seine Anker einmal beim
+// Laden und hält die erwartete Ankerzahl im Speicher vor.
+#[test]
+fn detector_caches_anchors_on_load() {
+    let settings = settings();
+    let expected = settings.anchors.count(settings.size, settings.size);
+    let detector = OnnxDetector::load(fixture_path(), settings).expect("Modell laden");
+    assert_eq!(detector.anchor_count(), expected);
+}

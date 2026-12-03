@@ -17,8 +17,8 @@ use photopersons_domain::{
     ClusterId, ClusterStore, DetectedFace, Embedding, EmbeddingScope, EmbeddingStore, ExportPerson,
     ExportPhoto, ExportStore, FaceBox, FaceId, FaceStore, FaceToEmbed, Landmarks, ModelName,
     PersonId, PersonName, PersonStore, PhotoId, PhotoRepository, PhotoToProcess, RecognitionStore,
-    Reference, ReferenceScope, Sha256Digest, StorageError, StoredCluster, StoredFace, StoredFile,
-    StoredPerson, UnassignedFaces,
+    Reference, ReferenceScope, ScanBatchEntry, ScanBatchOutcome, Sha256Digest, StorageError,
+    StoredCluster, StoredFace, StoredFile, StoredPerson, UnassignedFaces,
 };
 use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
 
@@ -30,7 +30,8 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
 /// 4 — Gruppen ähnlicher Gesichter.
 /// 5 — Personen: benannte Gruppen mit dauerhaftem Bestand.
 /// 6 — Herkunft einer Zugehoerigkeit: von Hand benannt oder erkannt.
-pub const SCHEMA_VERSION: i64 = 6;
+/// 7 — Protokoll untersuchter Fotos je Detektormodell (auch bei 0 Gesichtern).
+pub const SCHEMA_VERSION: i64 = 7;
 
 /// Fotobestand in einer SQLite-Datei.
 #[derive(Debug)]
@@ -316,6 +317,34 @@ fn migrate(connection: &Connection) -> Result<(), StorageError> {
         migrate_recognition(connection)?;
     }
 
+    // Schema 7: untersuchte Fotos je Detektormodell (inkl. 0 Gesichter).
+    if current < 7 {
+        migrate_detections(connection)?;
+    }
+
+    Ok(())
+}
+
+/// Führt eine Tabelle für abgeschlossene Detektionsläufe je Foto und Modell ein
+/// (Schema 7), damit Fotos mit 0 Gesichtern nicht erneut untersucht werden.
+fn migrate_detections(connection: &Connection) -> Result<(), StorageError> {
+    connection
+        .execute_batch(
+            "BEGIN;
+             CREATE TABLE IF NOT EXISTS photo_detections (
+                 photo_id   INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+                 model      TEXT    NOT NULL,
+                 scanned_at INTEGER NOT NULL,
+                 PRIMARY KEY (photo_id, model)
+             );
+             INSERT OR IGNORE INTO photo_detections (photo_id, model, scanned_at)
+             SELECT photo_id, model, MAX(created_at)
+               FROM faces
+              GROUP BY photo_id, model;
+             PRAGMA user_version = 7;
+             COMMIT;",
+        )
+        .map_err(|error| unavailable(&error))?;
     Ok(())
 }
 
@@ -500,6 +529,89 @@ impl PhotoRepository for SqlitePhotoRepository {
     fn count_files(&self) -> Result<u64, StorageError> {
         self.rows("SELECT COUNT(*) FROM photo_files")
     }
+
+    fn save_scan_batch(
+        &self,
+        entries: &[ScanBatchEntry],
+    ) -> Result<ScanBatchOutcome, StorageError> {
+        if entries.is_empty() {
+            return Ok(ScanBatchOutcome::default());
+        }
+        let mut connection = self.lock()?;
+        let transaction = connection
+            .transaction()
+            .map_err(|error| unavailable(&error))?;
+
+        let timestamp = now();
+        let mut outcome = ScanBatchOutcome::default();
+        {
+            let mut find_photo = transaction
+                .prepare("SELECT id FROM photos WHERE sha256 = ?1")
+                .map_err(|error| unavailable(&error))?;
+            let mut insert_photo = transaction
+                .prepare(
+                    "INSERT INTO photos (sha256, size_bytes, created_at)
+                     VALUES (?1, ?2, ?3)
+                     ON CONFLICT(sha256) DO NOTHING",
+                )
+                .map_err(|error| unavailable(&error))?;
+            let mut upsert_file = transaction
+                .prepare(
+                    "INSERT INTO photo_files (path, photo_id, size_bytes, modified, last_seen)
+                     VALUES (?1, ?2, ?3, ?4, ?5)
+                     ON CONFLICT(path) DO UPDATE SET
+                         photo_id   = excluded.photo_id,
+                         size_bytes = excluded.size_bytes,
+                         modified   = excluded.modified,
+                         last_seen  = excluded.last_seen",
+                )
+                .map_err(|error| unavailable(&error))?;
+
+            for entry in entries {
+                let hex = entry.digest.to_hex();
+                let size = i64::try_from(entry.file.size_bytes).unwrap_or(i64::MAX);
+                let modified = i64::try_from(entry.file.modified).unwrap_or(i64::MAX);
+
+                let existing: Option<i64> = find_photo
+                    .query_row(params![hex], |row| row.get(0))
+                    .optional()
+                    .map_err(|error| unavailable(&error))?;
+                let content_known = existing.is_some();
+
+                let photo_id = if let Some(id) = existing {
+                    id
+                } else {
+                    insert_photo
+                        .execute(params![hex, size, timestamp])
+                        .map_err(|error| unavailable(&error))?;
+                    find_photo
+                        .query_row(params![hex], |row| row.get(0))
+                        .map_err(|error| unavailable(&error))?
+                };
+
+                upsert_file
+                    .execute(params![
+                        entry.file.path,
+                        photo_id,
+                        size,
+                        modified,
+                        timestamp
+                    ])
+                    .map_err(|error| unavailable(&error))?;
+
+                if entry.known_path {
+                    outcome.changed += 1;
+                } else if content_known {
+                    outcome.duplicates += 1;
+                } else {
+                    outcome.added += 1;
+                }
+            }
+        }
+
+        transaction.commit().map_err(|error| unavailable(&error))?;
+        Ok(outcome)
+    }
 }
 
 impl FaceStore for SqlitePhotoRepository {
@@ -513,6 +625,10 @@ impl FaceStore for SqlitePhotoRepository {
                           ORDER BY f.path LIMIT 1)
                  FROM photos p
                  WHERE NOT EXISTS (
+                     SELECT 1 FROM photo_detections done
+                      WHERE done.photo_id = p.id AND done.model = ?1
+                 )
+                   AND NOT EXISTS (
                      SELECT 1 FROM faces known
                       WHERE known.photo_id = p.id AND known.model = ?1
                  )
@@ -598,6 +714,20 @@ impl FaceStore for SqlitePhotoRepository {
                     .map_err(|error| unavailable(&error))?;
             }
         }
+
+        transaction
+            .execute(
+                "INSERT INTO photo_detections (photo_id, model, scanned_at)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(photo_id, model) DO UPDATE SET
+                     scanned_at = excluded.scanned_at",
+                params![
+                    i64::try_from(photo.get()).unwrap_or(0),
+                    model.as_str(),
+                    now()
+                ],
+            )
+            .map_err(|error| unavailable(&error))?;
 
         transaction.commit().map_err(|error| unavailable(&error))?;
         Ok(faces.len())
@@ -701,7 +831,7 @@ fn unpack_embedding(bytes: &[u8], model: &ModelName) -> Result<Embedding, Storag
         .chunks_exact(4)
         .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
         .collect::<Vec<f32>>();
-    Embedding::new(values, model.clone())
+    Embedding::from_stored(values, model.clone())
         .map_err(|error| StorageError::Unavailable(error.to_string()))
 }
 
@@ -1072,7 +1202,7 @@ impl PersonStore for SqlitePhotoRepository {
             )
             .map_err(|error| conflict_or(&error))?;
         if changed == 0 {
-            return Err(StorageError::Unavailable(format!(
+            return Err(StorageError::NotFound(format!(
                 "Die Person {person} gibt es nicht."
             )));
         }
@@ -1130,7 +1260,7 @@ impl PersonStore for SqlitePhotoRepository {
             )
             .map_err(|error| unavailable(&error))?;
         if exists == 0 {
-            return Err(StorageError::Unavailable(format!(
+            return Err(StorageError::NotFound(format!(
                 "Die Person {person} gibt es nicht."
             )));
         }
@@ -1213,21 +1343,28 @@ impl PersonStore for SqlitePhotoRepository {
         let target_value = i64::try_from(target.get()).unwrap_or(0);
         let source_value = i64::try_from(source.get()).unwrap_or(0);
 
-        let exists: i64 = transaction
+        let target_exists: i64 = transaction
             .query_row(
-                "SELECT COUNT(*) FROM persons WHERE id IN (?1, ?2)",
-                params![target_value, source_value],
+                "SELECT EXISTS(SELECT 1 FROM persons WHERE id = ?1)",
+                params![target_value],
                 |row| row.get(0),
             )
             .map_err(|error| unavailable(&error))?;
-        if exists != 2 {
-            let unknown = if exists == 1 {
-                "eine der Personen"
-            } else {
-                "beide Personen"
-            };
-            return Err(StorageError::Unavailable(format!(
-                "Zusammenführen nicht möglich: {unknown} gibt es nicht."
+        if target_exists == 0 {
+            return Err(StorageError::NotFound(format!(
+                "Die Person {target} gibt es nicht."
+            )));
+        }
+        let source_exists: i64 = transaction
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM persons WHERE id = ?1)",
+                params![source_value],
+                |row| row.get(0),
+            )
+            .map_err(|error| unavailable(&error))?;
+        if source_exists == 0 {
+            return Err(StorageError::NotFound(format!(
+                "Die Person {source} gibt es nicht."
             )));
         }
 
@@ -1761,6 +1898,107 @@ mod tests {
                 & 0o777;
             assert_eq!(wal_mode, 0o600, "WAL muss auf 0600 verengt werden");
         }
+    }
+
+    // cli-pipeline-correctness AC-1: Schema 7 migriert Altbestände verlustfrei
+    // und merkt sich auch Fotos mit 0 Gesichtern, damit detect sie überspringt.
+    #[test]
+    fn schema_seven_migrates_and_skips_zero_face_photos() {
+        let repository = repo();
+        assert_eq!(repository.schema_version(), Ok(SCHEMA_VERSION));
+
+        let photo_id = photo(&repository, 11);
+        repository
+            .save_file(&StoredFile::new("/a/leer.jpg".to_owned(), photo_id, 500, 1))
+            .expect("Fundstelle");
+        let detector = ModelName::new("retinaface.onnx").expect("Modell");
+
+        assert_eq!(
+            repository
+                .photos_without_faces(&detector)
+                .expect("offen")
+                .len(),
+            1
+        );
+        // 0 Gesichter speichern: Foto gilt für dieses Modell als untersucht.
+        assert_eq!(repository.save_faces(photo_id, &detector, &[]), Ok(0));
+        assert!(
+            repository
+                .photos_without_faces(&detector)
+                .expect("offen")
+                .is_empty(),
+            "Foto ohne Gesichter darf nicht erneut untersucht werden"
+        );
+
+        // Ein anderes Detektormodell sieht das Foto weiterhin als offen.
+        let other = ModelName::new("scrfd.onnx").expect("anderes Modell");
+        assert_eq!(
+            repository
+                .photos_without_faces(&other)
+                .expect("offen")
+                .len(),
+            1
+        );
+    }
+
+    // cli-pipeline-correctness AC-3: `save_scan_batch` persistiert neue,
+    // doppelte und geänderte Dateien in einer Transaktion mit stimmigen Zählern.
+    #[test]
+    fn save_scan_batch_commits_atomically() {
+        let repository = repo();
+        let batch = vec![
+            ScanBatchEntry {
+                file: photopersons_domain::SourceFile::new("/a/1.jpg".to_owned(), 100, 10),
+                digest: digest(1),
+                known_path: false,
+            },
+            ScanBatchEntry {
+                file: photopersons_domain::SourceFile::new("/a/1-copy.jpg".to_owned(), 100, 10),
+                digest: digest(1),
+                known_path: false,
+            },
+            ScanBatchEntry {
+                file: photopersons_domain::SourceFile::new("/a/2.jpg".to_owned(), 200, 20),
+                digest: digest(2),
+                known_path: false,
+            },
+        ];
+
+        let outcome = repository.save_scan_batch(&batch).expect("Batch");
+        assert_eq!(
+            outcome,
+            ScanBatchOutcome {
+                added: 2,
+                changed: 0,
+                duplicates: 1,
+            }
+        );
+        assert_eq!(repository.count(), Ok(2));
+        assert_eq!(repository.count_files(), Ok(3));
+    }
+
+    // cli-pipeline-correctness AC-4: Embeddings mit abweichender Dimension (z. B.
+    // 128 statt 512) lassen sich verlustfrei in SQLite speichern und wieder laden.
+    #[test]
+    fn embeddings_with_custom_dimensions_round_trip() {
+        let repository = repo();
+        let photo_id = photo(&repository, 21);
+        let face_ids = faces(&repository, photo_id, 1);
+        let custom_model = ModelName::new("mobilefacenet-128.onnx").expect("Modell");
+        let mut values = vec![0.0_f32; 128];
+        values[0] = 1.0;
+        let embedding =
+            Embedding::normalized_with_dimensions(values, 128, custom_model.clone()).expect("128");
+
+        repository
+            .save_embedding(face_ids[0], &custom_model, &embedding)
+            .expect("speichern");
+        let loaded = repository
+            .embedding_of(face_ids[0], &custom_model)
+            .expect("laden")
+            .expect("vorhanden");
+        assert_eq!(loaded.values().len(), 128);
+        assert!((loaded.values()[0] - 1.0).abs() < 1e-6);
     }
 }
 

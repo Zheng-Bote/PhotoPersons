@@ -10,8 +10,8 @@ Da `SDD-022` in `sdd gate pre-merge` jedes aktive PRD unter `docs/prd/` auf Test
 
 | Priorität | Feature-Slug | Fokus | Status |
 |---|---|---|---|
-| **1 (CLI)** | `cli-security-hardening` | `0600`-DB, Log-Datenschutz, Config-/Input-/NaN-Härtung, atomarer Export, ONNX-Grenzen | PRD, Tech Spec & Plan angelegt (`feature/cli-security-hardening`) |
-| **2 (CLI)** | `cli-pipeline-correctness` | `detect`-Inkrementalität bei 0 Gesichtern, Batch-Scan & Summary-Fix, konfigurierbare Embedding-Dimension & Plugin-Modellname, 1×-Decode in `embed`, Anker-Cache | Vorbereitet unten (folgt nach Paket 1) |
+| **1 (CLI)** | `cli-security-hardening` | `0600`-DB, Log-Datenschutz, Config-/Input-/NaN-Härtung, atomarer Export, ONNX-Grenzen | Gemerged (#85 / PR #86) |
+| **2 (CLI)** | `cli-pipeline-correctness` | `detect`-Inkrementalität bei 0 Gesichtern, Batch-Scan & Summary-Fix, konfigurierbare Embedding-Dimension & Plugin-Modellname, 1×-Decode in `embed`, Anker-Cache | Umgesetzt (`feature/cli-pipeline-correctness`, #87) |
 | **3 (CLI)** | `cli-clean-code-ci` | Zerlegung `adapter-sqlite`/`config.rs`, toter Code, Test-Härtung (`arch.rs`, `quality.rs`, `arcface.rs`), CI (`cargo-audit`, 80 %-Coverage, `release.yml`, `pipefail`) | Vorbereitet unten (folgt nach Paket 2) |
 | **4 (WASM)** | `wasm-sandbox-hardening` | `probe()`-Speicherlimit, Schutz gegen WASI-Clock/`poll`-Blockade, `denied_memory`-Reset, volle `StoreLimits`, `from_answers` $O(N)$, Host-Bereinigung, CSV-Export & `NOTICE` | Vorbereitet unten (folgt nach CLI-Paketen) |
 

@@ -525,10 +525,49 @@ fn run_embed(config: &Config, embedder: &dyn FaceEmbedder) -> Result<(), CliErro
     Ok(())
 }
 
+/// Der wirksame Name des Embedding-Modells — einheitlich für `embed`, `cluster`
+/// und `recognize`.
+///
+/// Ist ein Embedding-Plugin konfiguriert, entsteht derselbe Name, unter dem
+/// [`WasmEmbedder`] die Vektoren ablegt (`<stem>` oder `<stem>+<label>`).
+/// Ohne Plugin gilt `models.embedding`.
+///
+/// # Errors
+///
+/// Liefert [`CliError::Path`], wenn der resultierende Modellname leer ist.
+pub fn effective_embedding_model(
+    config: &Config,
+) -> Result<photopersons_domain::ModelName, CliError> {
+    if config.plugins.embedding.trim().is_empty() {
+        return photopersons_domain::ModelName::new(&config.models.embedding)
+            .map_err(|error| CliError::Path(error.to_string()));
+    }
+    let plugin_path = Path::new(&config.plugins.embedding);
+    let stem = plugin_path
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .filter(|stem| !stem.is_empty())
+        .unwrap_or_else(|| "embedding-plugin".to_owned());
+    let name = if config.plugins.embedding_model.trim().is_empty() {
+        stem
+    } else {
+        let model_path = Path::new(&config.plugins.embedding_model);
+        let label = model_path
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if label.is_empty() {
+            stem
+        } else {
+            format!("{stem}+{label}")
+        }
+    };
+    photopersons_domain::ModelName::new(name).map_err(|error| CliError::Path(error.to_string()))
+}
+
 /// Gruppiert die Vektoren des Embedding-Modells.
 fn cluster(config: &Config) -> Result<(), CliError> {
-    let model = photopersons_domain::ModelName::new(&config.models.embedding)
-        .map_err(|error| CliError::Path(error.to_string()))?;
+    let model = effective_embedding_model(config)?;
     let settings = photopersons_domain::ClusterSettings {
         min_points: config.clustering.min_points,
         min_cluster_size: config.clustering.min_cluster_size,
@@ -688,8 +727,7 @@ fn write_atomic(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 fn recognize(config: &Config, dry_run: bool) -> Result<(), CliError> {
-    let model = photopersons_domain::ModelName::new(&config.models.embedding)
-        .map_err(|error| CliError::Path(error.to_string()))?;
+    let model = effective_embedding_model(config)?;
     let settings = photopersons_domain::RecognitionSettings {
         threshold: config.recognition.threshold,
         ambiguity_margin: config.recognition.ambiguity_margin,
