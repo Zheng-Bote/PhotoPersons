@@ -16,6 +16,8 @@
 //! tausenden Personen und anderem Licht trägt, ist offen; dafür bräuchte es
 //! einen beschrifteten Bestand, den es nicht gibt.
 
+use std::collections::HashMap;
+
 use crate::cluster::cosine_distance;
 use crate::embedding::Embedding;
 use crate::ids::{FaceId, PersonId};
@@ -106,25 +108,28 @@ pub fn recognize(
     references: &[Reference],
     settings: &RecognitionSettings,
 ) -> Outcome {
-    let mut best: Vec<(PersonId, FaceId, f32)> = Vec::new();
+    let mut best: HashMap<PersonId, (FaceId, f32)> = HashMap::new();
 
     for reference in references {
         let distance = cosine_distance(embedding, &reference.embedding);
-        match best
-            .iter_mut()
-            .find(|(person, _, _)| *person == reference.person)
-        {
-            Some(entry) => {
-                if distance < entry.2 {
-                    entry.1 = reference.face;
-                    entry.2 = distance;
+        best.entry(reference.person)
+            .and_modify(|entry| {
+                if distance < entry.1 {
+                    *entry = (reference.face, distance);
                 }
-            }
-            None => best.push((reference.person, reference.face, distance)),
-        }
+            })
+            .or_insert((reference.face, distance));
     }
 
-    let Some(nearest) = best.iter().copied().min_by(|a, b| a.2.total_cmp(&b.2)) else {
+    let compare = |a: &(PersonId, FaceId, f32), b: &(PersonId, FaceId, f32)| {
+        a.2.total_cmp(&b.2).then_with(|| a.0.cmp(&b.0))
+    };
+
+    let Some(nearest) = best
+        .iter()
+        .map(|(person, (face, distance))| (*person, *face, *distance))
+        .min_by(compare)
+    else {
         return Outcome::Unknown {
             nearest: f32::INFINITY,
         };
@@ -138,9 +143,9 @@ pub fn recognize(
 
     let second = best
         .iter()
-        .copied()
-        .filter(|(person, _, _)| *person != nearest.0)
-        .min_by(|a, b| a.2.total_cmp(&b.2));
+        .filter(|(person, _)| **person != nearest.0)
+        .map(|(person, (face, distance))| (*person, *face, *distance))
+        .min_by(compare);
 
     if let Some(second) = second
         && second.2 - nearest.2 < settings.ambiguity_margin
@@ -380,5 +385,34 @@ mod tests {
             matches!(outcome, Outcome::Assigned { .. }),
             "eine Person, drei Gesichter ist nicht mehrdeutig: {outcome:?}"
         );
+    }
+
+    // cli-pipeline-correctness AC-7: Bei exakt gleichem Abstand zweier Personen
+    // bleibt die Reihenfolge trotz HashMap deterministisch nach Personenkennung.
+    #[test]
+    fn tie_breaking_is_deterministic_with_hashmap() {
+        let settings = RecognitionSettings {
+            threshold: 0.68,
+            ambiguity_margin: 0.0,
+        };
+        let same = at(away(PROBE, 0.30));
+        let references = vec![
+            reference(5, 50, same.clone()),
+            reference(2, 20, same.clone()),
+            reference(9, 90, same),
+        ];
+
+        for _ in 0..10 {
+            let outcome = recognize(&at(PROBE), &references, &settings);
+            match outcome {
+                Outcome::Assigned {
+                    person, reference, ..
+                } => {
+                    assert_eq!(person, PersonId::new(2), "kleinste Personenkennung gewinnt");
+                    assert_eq!(reference, FaceId::new(20));
+                }
+                other => panic!("erwartet Assigned, war {other:?}"),
+            }
+        }
     }
 }

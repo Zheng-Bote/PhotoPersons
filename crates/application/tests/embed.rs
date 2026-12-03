@@ -352,3 +352,98 @@ fn unreadable_photo_warning_omits_path() {
         "Dateipfad darf nicht im WARN-Log stehen: {output}"
     );
 }
+
+// cli-pipeline-correctness AC-6: EmbedService ruft `embed_batch` einmal je Foto
+// mit allen offenen Gesichtern dieses Fotos auf.
+#[test]
+fn embed_service_uses_batch_per_photo() {
+    struct BatchRecordingEmbedder {
+        model: ModelName,
+        batch_sizes: Mutex<Vec<usize>>,
+    }
+
+    impl FaceEmbedder for BatchRecordingEmbedder {
+        fn embed(
+            &self,
+            _image: ImageRef<'_>,
+            _face: &DetectedFace,
+        ) -> Result<Embedding, VisionError> {
+            panic!("embed_batch muss statt einzelner embed-Aufrufe genutzt werden");
+        }
+
+        fn embed_batch(
+            &self,
+            _image: ImageRef<'_>,
+            faces: &[DetectedFace],
+        ) -> Vec<Result<Embedding, VisionError>> {
+            self.batch_sizes.lock().expect("Sperre").push(faces.len());
+            let mut values = vec![0.0_f32; photopersons_domain::EMBEDDING_DIMENSIONS];
+            values[0] = 1.0;
+            faces
+                .iter()
+                .map(|_| {
+                    Embedding::normalized(values.clone(), self.model.clone())
+                        .map_err(|error| VisionError::Inference(error.to_string()))
+                })
+                .collect()
+        }
+
+        fn model_name(&self) -> &ModelName {
+            &self.model
+        }
+    }
+
+    let repository = InMemoryPhotoRepository::new();
+    photo_with_faces(&repository, 0x11, "/bilder/gruppe.jpg", 3, true);
+    photo_with_faces(&repository, 0x12, "/bilder/einzel.jpg", 1, true);
+
+    let embedder = BatchRecordingEmbedder {
+        model: ModelName::new("batch.onnx").expect("Modell"),
+        batch_sizes: Mutex::new(Vec::new()),
+    };
+    let loader = CountingLoader::default();
+    let summary = EmbedService::new(&embedder, &repository, &loader)
+        .run()
+        .expect("Batch-Lauf");
+
+    assert_eq!(summary.stored, 4);
+    assert_eq!(*embedder.batch_sizes.lock().expect("Sperre"), vec![1, 3]);
+}
+
+// cli-pipeline-correctness AC-7: Ein nicht verfügbares Embedding-Modell liefert
+// EmbedError::Vision statt StorageError::Unavailable.
+#[test]
+fn model_unavailable_returns_vision_error() {
+    struct UnavailableEmbedder(ModelName);
+
+    impl FaceEmbedder for UnavailableEmbedder {
+        fn embed(
+            &self,
+            _image: ImageRef<'_>,
+            _face: &DetectedFace,
+        ) -> Result<Embedding, VisionError> {
+            Err(VisionError::ModelUnavailable("limit gerissen".to_owned()))
+        }
+
+        fn model_name(&self) -> &ModelName {
+            &self.0
+        }
+    }
+
+    let repository = InMemoryPhotoRepository::new();
+    photo_with_faces(&repository, 0x13, "/bilder/a.jpg", 1, true);
+
+    let embedder = UnavailableEmbedder(ModelName::new("kaputt.onnx").expect("Modell"));
+    let loader = CountingLoader::default();
+    let error = EmbedService::new(&embedder, &repository, &loader)
+        .run()
+        .expect_err("Modell nicht verfügbar");
+
+    assert!(
+        matches!(
+            error,
+            photopersons_application::EmbedError::Vision(VisionError::ModelUnavailable(_))
+        ),
+        "erwartet EmbedError::Vision, war {error:?}"
+    );
+}

@@ -81,6 +81,8 @@ impl std::error::Error for DomainError {}
 pub enum StorageError {
     /// Ein Datensatz mit diesem Schlüssel existiert bereits.
     Conflict,
+    /// Ein gesuchter Datensatz existiert nicht.
+    NotFound(String),
     /// Der Speicher ist nicht verfügbar; die Meldung nennt den Grund.
     Unavailable(String),
 }
@@ -89,6 +91,7 @@ impl fmt::Display for StorageError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Conflict => write!(f, "Der Datensatz existiert bereits."),
+            Self::NotFound(reason) => write!(f, "{reason}"),
             Self::Unavailable(reason) => write!(f, "Der Speicher ist nicht verfügbar: {reason}"),
         }
     }

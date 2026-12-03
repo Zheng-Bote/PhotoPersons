@@ -81,6 +81,61 @@ pub trait PhotoRepository: Send + Sync {
     ///
     /// Liefert [`StorageError::Unavailable`], wenn der Speicher nicht erreichbar ist.
     fn count_files(&self) -> Result<u64, StorageError>;
+
+    /// Persistiert einen gesamten Scan-Abschnitt in einem Schritt.
+    ///
+    /// Adapter mit Transaktionen (etwa SQLite) überschreiben diese Methode,
+    /// um alle Einträge des Chunks in einer einzigen Transaktion zu schreiben.
+    ///
+    /// # Errors
+    ///
+    /// Liefert [`StorageError::Unavailable`], wenn der Speicher nicht erreichbar ist.
+    fn save_scan_batch(
+        &self,
+        entries: &[ScanBatchEntry],
+    ) -> Result<ScanBatchOutcome, StorageError> {
+        let mut outcome = ScanBatchOutcome::default();
+        for entry in entries {
+            let content_known = self.find_by_digest(&entry.digest)?.is_some();
+            let photo = self.upsert_photo(&entry.digest, entry.file.size_bytes)?;
+            self.save_file(&StoredFile::new(
+                entry.file.path.clone(),
+                photo,
+                entry.file.size_bytes,
+                entry.file.modified,
+            ))?;
+            if entry.known_path {
+                outcome.changed += 1;
+            } else if content_known {
+                outcome.duplicates += 1;
+            } else {
+                outcome.added += 1;
+            }
+        }
+        Ok(outcome)
+    }
+}
+
+/// Ein gehashter Eintrag eines Scan-Chunks zur Batch-Persistierung.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScanBatchEntry {
+    /// Gefundene Datei samt Größe und Änderungszeit.
+    pub file: SourceFile,
+    /// Berechnete SHA-256-Prüfsumme.
+    pub digest: Sha256Digest,
+    /// Ob der Pfad bereits im Bestand bekannt war (geänderte Datei).
+    pub known_path: bool,
+}
+
+/// Zähler einer gespeicherten Scan-Batch-Transaktion.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ScanBatchOutcome {
+    /// Neue Pfade mit bisher unbekanntem Inhalt.
+    pub added: u64,
+    /// Bekannte Pfade mit geändertem Inhalt oder Zeitstempel.
+    pub changed: u64,
+    /// Neue Pfade, deren Inhalt bereits unter einem anderen Pfad lag.
+    pub duplicates: u64,
 }
 
 /// Liest Bilddateien aus dem Dateisystem und berechnet ihre Prüfsumme.
@@ -278,6 +333,18 @@ pub trait FaceEmbedder: Send + Sync {
     /// Liefert dieselben Varianten wie [`FaceDetector::detect`]; zusätzlich
     /// [`VisionError::Inference`], wenn der Ausschnitt außerhalb des Bildes liegt.
     fn embed(&self, image: ImageRef<'_>, face: &DetectedFace) -> Result<Embedding, VisionError>;
+
+    /// Berechnet Embeddings für mehrere Gesichter desselben Bildes.
+    ///
+    /// Adapter können das Bild einmal dekodieren und für alle übergebenen
+    /// Gesichter wiederverwenden, statt je Gesicht erneut zu dekodieren.
+    fn embed_batch(
+        &self,
+        image: ImageRef<'_>,
+        faces: &[DetectedFace],
+    ) -> Vec<Result<Embedding, VisionError>> {
+        faces.iter().map(|face| self.embed(image, face)).collect()
+    }
 
     /// Das geladene Embedding-Modell.
     fn model_name(&self) -> &ModelName;

@@ -56,3 +56,33 @@ fn broken_plugin_does_not_fall_back_silently() {
         "die Meldung muss den Pfad nennen: {error}"
     );
 }
+
+// cli-pipeline-correctness AC-5: `effective_embedding_model` liefert für
+// eingebautes Modell und Embedding-Plugin (mit und ohne Gewichte) exakt
+// denselben Namen, unter dem `embed` Vektoren ablegt.
+#[test]
+fn effective_embedding_model_matches_selected_embedder() {
+    let mut config = Config::default();
+    config.models.embedding = "models/arcface.onnx".to_owned();
+    assert_eq!(
+        photopersons_cli::effective_embedding_model(&config)
+            .expect("eingebaut")
+            .as_str(),
+        "models/arcface.onnx"
+    );
+
+    config.plugins.embedding = fixture("embed-demo.wasm").to_string_lossy().into_owned();
+    let embedder = select_embedder(&config).expect("Plugin");
+    let resolved = photopersons_cli::effective_embedding_model(&config).expect("Plugin-Name");
+    assert_eq!(resolved.as_str(), embedder.model_name().as_str());
+
+    // Mit zusätzlicher Gewichtsdatei wird deren Stamm angehängt — genau wie im Host.
+    let dir = tempfile::tempdir().expect("Temp");
+    let weights = dir.path().join("custom-weights.bin");
+    std::fs::write(&weights, b"gewichte").expect("Gewichte");
+    config.plugins.embedding_model = weights.to_string_lossy().into_owned();
+    let embedder = select_embedder(&config).expect("Plugin mit Gewichten");
+    let resolved = photopersons_cli::effective_embedding_model(&config).expect("Plugin+Modell");
+    assert_eq!(resolved.as_str(), embedder.model_name().as_str());
+    assert_eq!(resolved.as_str(), "embed-demo+custom-weights");
+}

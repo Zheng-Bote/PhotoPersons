@@ -169,7 +169,12 @@ impl<'a> PersonService<'a> {
             }
         }
 
-        self.store.rename_person(person, &name)?;
+        self.store
+            .rename_person(person, &name)
+            .map_err(|error| match error {
+                StorageError::NotFound(_) => PersonError::UnknownPerson(person),
+                other => PersonError::Storage(other),
+            })?;
         tracing::info!(person = %person, "person umbenannt");
         Ok(())
     }
@@ -178,13 +183,26 @@ impl<'a> PersonService<'a> {
     ///
     /// # Errors
     ///
-    /// Liefert [`PersonError::SamePerson`], wenn beide Kennungen gleich sind.
+    /// Liefert [`PersonError::SamePerson`], wenn beide Kennungen gleich sind,
+    /// und [`PersonError::UnknownPerson`], wenn Ziel oder Quelle fehlen.
     pub fn merge(&self, target: PersonId, source: PersonId) -> Result<usize, PersonError> {
         if target == source {
             return Err(PersonError::SamePerson(target));
         }
 
-        let moved = self.store.merge_persons(target, source)?;
+        let moved = self
+            .store
+            .merge_persons(target, source)
+            .map_err(|error| match error {
+                StorageError::NotFound(message) => {
+                    if message.contains(&source.to_string()) {
+                        PersonError::UnknownPerson(source)
+                    } else {
+                        PersonError::UnknownPerson(target)
+                    }
+                }
+                other => PersonError::Storage(other),
+            })?;
         tracing::info!(target = %target, source = %source, moved, "personen zusammengeführt");
         Ok(moved)
     }

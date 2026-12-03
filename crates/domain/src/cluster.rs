@@ -296,13 +296,13 @@ impl Labels {
 ///
 /// Bei Vektoren der Länge eins ist das Skalarprodukt der Kosinus; der Abstand
 /// ist `1 − Kosinus`. Wertebereich 0 bis 2: 0 heißt gleich, 1 rechtwinklig,
-/// 2 entgegengesetzt.
-///
-/// Eine Dimensionsprüfung gibt es hier nicht: [`Embedding`] lässt nur Vektoren
-/// mit [`crate::EMBEDDING_DIMENSIONS`] Werten zu, vergleichbare Vektoren sind
-/// deshalb eine Zusicherung des Typs, keine Laufzeitfrage.
+/// 2 entgegengesetzt. Weichen die Dimensionen voneinander ab, liefert die
+/// Funktion deterministisch den Maximalabstand `2.0`.
 #[must_use]
 pub fn cosine_distance(left: &Embedding, right: &Embedding) -> f32 {
+    if left.values().len() != right.values().len() {
+        return 2.0;
+    }
     let dot: f32 = left
         .values()
         .iter()

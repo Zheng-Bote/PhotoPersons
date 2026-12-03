@@ -35,7 +35,7 @@ pub use ports::{
     ClusterStore, Clusterer, ClusteringRequest, DetectedFace, EmbeddingScope, EmbeddingStore,
     ExportFormatter, ExportStore, FaceDetector, FaceEmbedder, FaceStore, HashOutcome, ImageFormat,
     ImageLoader, ImageRef, PersonStore, PhotoRepository, PhotoSource, RecognitionStore,
-    StoredCluster, UnassignedFaces,
+    ScanBatchEntry, ScanBatchOutcome, StoredCluster, UnassignedFaces,
 };
 pub use recognition::{Outcome, RecognitionSettings, Reference, ReferenceScope, recognize};
 pub use scan::{ScanError, SourceFile, StoredFile};

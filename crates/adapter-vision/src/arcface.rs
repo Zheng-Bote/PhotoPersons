@@ -182,24 +182,59 @@ impl ArcFaceEmbedder {
             )));
         }
 
-        Embedding::normalized(values, self.model.clone())
+        Embedding::normalized_with_dimensions(values, self.settings.dimensions, self.model.clone())
             .map_err(|error| VisionError::Inference(error.to_string()))
     }
-}
 
-impl FaceEmbedder for ArcFaceEmbedder {
-    fn embed(&self, image: ImageRef<'_>, face: &DetectedFace) -> Result<Embedding, VisionError> {
+    /// Richtet ein Gesicht in einem bereits dekodierten Bild aus und berechnet
+    /// sein Embedding.
+    fn embed_in_decoded(
+        &self,
+        decoded: &DecodedImage,
+        face: &DetectedFace,
+    ) -> Result<Embedding, VisionError> {
         let Some(landmarks) = face.landmarks() else {
             return Err(VisionError::Inference(
                 "Dem Gesicht fehlen die Landmarken; ohne sie lässt es sich nicht ausrichten."
                     .to_owned(),
             ));
         };
-
-        let decoded = decode(image.bytes(), image.format())?;
         let transform = Similarity::to_template(landmarks)?;
-        let crop = crop_aligned(&decoded, transform, self.settings.size)?;
+        let crop = crop_aligned(decoded, transform, self.settings.size)?;
         self.embed_aligned(&crop)
+    }
+}
+
+impl FaceEmbedder for ArcFaceEmbedder {
+    fn embed(&self, image: ImageRef<'_>, face: &DetectedFace) -> Result<Embedding, VisionError> {
+        if face.landmarks().is_none() {
+            return Err(VisionError::Inference(
+                "Dem Gesicht fehlen die Landmarken; ohne sie lässt es sich nicht ausrichten."
+                    .to_owned(),
+            ));
+        }
+        let decoded = decode(image.bytes(), image.format())?;
+        self.embed_in_decoded(&decoded, face)
+    }
+
+    fn embed_batch(
+        &self,
+        image: ImageRef<'_>,
+        faces: &[DetectedFace],
+    ) -> Vec<Result<Embedding, VisionError>> {
+        if faces.is_empty() {
+            return Vec::new();
+        }
+        // Ein Bild wird genau einmal dekodiert, unabhängig davon, wie viele
+        // Gesichter darauf liegen (`cli-pipeline-correctness`, AC-6).
+        let decoded = match decode(image.bytes(), image.format()) {
+            Ok(decoded) => decoded,
+            Err(error) => return (0..faces.len()).map(|_| Err(error.clone())).collect(),
+        };
+        faces
+            .iter()
+            .map(|face| self.embed_in_decoded(&decoded, face))
+            .collect()
     }
 
     fn model_name(&self) -> &ModelName {

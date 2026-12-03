@@ -216,3 +216,79 @@ fn vanished_path_keeps_its_entry() {
     assert_eq!(result.seen, 1);
     assert_eq!(repository.count_files(), Ok(2));
 }
+
+// cli-pipeline-correctness AC-2: Scheitert das erneute Hashen einer geänderten
+// Datei, darf sie nicht doppelt (als changed und failed) gezählt werden.
+#[test]
+fn failed_rehash_of_changed_file_keeps_summary_consistent() {
+    let mut initial = FakeSource::default();
+    initial.add("/bilder/eins.jpg", 100, 10, 0x41);
+
+    let repository = InMemoryPhotoRepository::new();
+    ScanService::new(&initial, &repository)
+        .run(&roots())
+        .expect("erster Lauf");
+
+    // Bekannter Pfad mit neuer Größe, der beim Hashen scheitert.
+    let mut failing = FakeSource::default();
+    failing.fail("/bilder/eins.jpg", 200);
+
+    let result = ScanService::new(&failing, &repository)
+        .run(&roots())
+        .expect("zweiter Lauf");
+
+    assert_eq!(result.seen, 1);
+    assert_eq!(
+        result.changed, 0,
+        "nicht als geändert zählen, wenn Hash scheitert"
+    );
+    assert_eq!(result.failed, 1);
+    assert!(result.is_consistent(), "Summe muss stimmen: {result:?}");
+}
+
+// cli-pipeline-correctness AC-3: ScanService verarbeitet Kandidaten in Chunks
+// und ruft hash_all je Chunk auf, statt alle Dateien auf einmal zu hashen.
+#[test]
+fn scan_processes_and_persists_in_chunks() {
+    use std::sync::Mutex;
+
+    struct ChunkRecordingSource {
+        inner: FakeSource,
+        batch_sizes: Mutex<Vec<usize>>,
+    }
+
+    impl PhotoSource for ChunkRecordingSource {
+        fn list(&self, roots: &[String]) -> Result<Vec<SourceFile>, ScanError> {
+            self.inner.list(roots)
+        }
+
+        fn hash_all(&self, files: &[SourceFile]) -> Vec<HashOutcome> {
+            self.batch_sizes.lock().expect("Sperre").push(files.len());
+            self.inner.hash_all(files)
+        }
+    }
+
+    let mut inner = FakeSource::default();
+    for index in 0..5_u8 {
+        inner.add(
+            &format!("/bilder/{index}.jpg"),
+            100 + u64::from(index),
+            10,
+            index + 1,
+        );
+    }
+    let source = ChunkRecordingSource {
+        inner,
+        batch_sizes: Mutex::new(Vec::new()),
+    };
+
+    let repository = InMemoryPhotoRepository::new();
+    let result = ScanService::new(&source, &repository)
+        .with_chunk_size(2)
+        .run(&roots())
+        .expect("Chunk-Lauf");
+
+    assert_eq!(result.added, 5);
+    assert!(result.is_consistent());
+    assert_eq!(*source.batch_sizes.lock().expect("Sperre"), vec![2, 2, 1]);
+}

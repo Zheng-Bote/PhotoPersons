@@ -49,7 +49,7 @@ pub struct Embedding {
 }
 
 impl Embedding {
-    /// Legt ein Embedding an und prüft Dimension und Wertebereich.
+    /// Legt ein Embedding an und prüft Standard-Dimension (512) und Wertebereich.
     ///
     /// # Errors
     ///
@@ -57,9 +57,24 @@ impl Embedding {
     /// [`EMBEDDING_DIMENSIONS`] ist, und [`DomainError::NonFiniteEmbedding`],
     /// wenn ein Wert NaN oder unendlich ist.
     pub fn new(values: Vec<f32>, model: ModelName) -> Result<Self, DomainError> {
-        if values.len() != EMBEDDING_DIMENSIONS {
+        Self::with_dimensions(values, EMBEDDING_DIMENSIONS, model)
+    }
+
+    /// Legt ein Embedding mit ausdrücklich erwarteter Dimension an.
+    ///
+    /// # Errors
+    ///
+    /// Liefert [`DomainError::EmbeddingDimensions`], wenn `expected == 0` ist
+    /// oder die Länge nicht `expected` entspricht, und
+    /// [`DomainError::NonFiniteEmbedding`] bei NaN/Inf.
+    pub fn with_dimensions(
+        values: Vec<f32>,
+        expected: usize,
+        model: ModelName,
+    ) -> Result<Self, DomainError> {
+        if expected == 0 || values.len() != expected {
             return Err(DomainError::EmbeddingDimensions {
-                expected: EMBEDDING_DIMENSIONS,
+                expected,
                 actual: values.len(),
             });
         }
@@ -69,7 +84,30 @@ impl Embedding {
         Ok(Self { values, model })
     }
 
-    /// Legt ein Embedding an und skaliert es auf Länge 1.
+    /// Rekonstruiert ein gespeichertes Embedding beliebiger positiver Dimension.
+    ///
+    /// Ein Modellwechsel kann eine andere Dimension erzeugen; beim Laden aus
+    /// dem Bestand bleibt die gespeicherte Länge erhalten, solange sie nicht
+    /// leer ist und alle Werte endlich sind (`constitution.md`, Architektur 4).
+    ///
+    /// # Errors
+    ///
+    /// Liefert [`DomainError::EmbeddingDimensions`] bei leerem Vektor und
+    /// [`DomainError::NonFiniteEmbedding`] bei nicht-endlichen Werten.
+    pub fn from_stored(values: Vec<f32>, model: ModelName) -> Result<Self, DomainError> {
+        if values.is_empty() {
+            return Err(DomainError::EmbeddingDimensions {
+                expected: EMBEDDING_DIMENSIONS,
+                actual: 0,
+            });
+        }
+        if values.iter().any(|value| !value.is_finite()) {
+            return Err(DomainError::NonFiniteEmbedding);
+        }
+        Ok(Self { values, model })
+    }
+
+    /// Legt ein Embedding an und skaliert es auf Länge 1 (Standard-Dimension 512).
     ///
     /// Gesichts-Embeddings werden über den Winkel verglichen, nicht über den
     /// Abstand. Ein Vektor mit beliebiger Länge wäre dafür unbrauchbar — und
@@ -81,7 +119,22 @@ impl Embedding {
     /// [`DomainError::EmptyEmbedding`], wenn die Länge des Vektors null ist und
     /// sich deshalb nicht auf eins skalieren lässt.
     pub fn normalized(values: Vec<f32>, model: ModelName) -> Result<Self, DomainError> {
-        let mut embedding = Self::new(values, model)?;
+        Self::normalized_with_dimensions(values, EMBEDDING_DIMENSIONS, model)
+    }
+
+    /// Legt ein Embedding mit ausdrücklich erwarteter Dimension an und skaliert
+    /// es auf Länge 1.
+    ///
+    /// # Errors
+    ///
+    /// Wie [`Embedding::with_dimensions`]; zusätzlich
+    /// [`DomainError::EmptyEmbedding`] für den Nullvektor.
+    pub fn normalized_with_dimensions(
+        values: Vec<f32>,
+        expected: usize,
+        model: ModelName,
+    ) -> Result<Self, DomainError> {
+        let mut embedding = Self::with_dimensions(values, expected, model)?;
         let mut norm_squared = 0.0_f32;
         for value in &embedding.values {
             norm_squared += value * value;
@@ -213,6 +266,37 @@ mod tests {
         assert_eq!(
             Embedding::normalized(values, model()),
             Err(DomainError::NonFiniteEmbedding)
+        );
+    }
+
+    // cli-pipeline-correctness AC-4: Konfigurierbare Dimensionen jenseits von
+    // 512 werden validiert, normalisiert und gegen abweichende Längen geschützt.
+    #[test]
+    fn custom_dimensions_are_supported_and_validated() {
+        let mut values = vec![0.0_f32; 128];
+        values[0] = 3.0;
+        values[1] = 4.0;
+        let small =
+            Embedding::normalized_with_dimensions(values, 128, model()).expect("128-dim Vektor");
+        assert_eq!(small.values().len(), 128);
+        assert!((small.length() - 1.0).abs() < 1e-5);
+
+        let stored = Embedding::from_stored(small.values().to_vec(), model()).expect("gespeichert");
+        assert_eq!(stored.values().len(), 128);
+        assert!(Embedding::from_stored(Vec::new(), model()).is_err());
+
+        let big = Embedding::normalized(
+            {
+                let mut v = vec![0.0_f32; EMBEDDING_DIMENSIONS];
+                v[0] = 1.0;
+                v
+            },
+            model(),
+        )
+        .expect("512-dim Vektor");
+        assert!(
+            (crate::cosine_distance(&small, &big) - 2.0).abs() < f32::EPSILON,
+            "abweichende Dimensionen müssen maximalen Abstand 2.0 liefern"
         );
     }
 }

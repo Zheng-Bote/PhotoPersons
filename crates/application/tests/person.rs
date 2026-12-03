@@ -76,7 +76,9 @@ impl PersonStore for FakePersonStore {
     fn rename_person(&self, person: PersonId, name: &PersonName) -> Result<(), StorageError> {
         let mut inner = self.inner.lock().expect("Sperre");
         if !inner.persons.contains_key(&person.get()) {
-            return Err(StorageError::Unavailable("unbekannt".to_owned()));
+            return Err(StorageError::NotFound(format!(
+                "Die Person {person} gibt es nicht."
+            )));
         }
         if inner
             .persons
@@ -126,6 +128,16 @@ impl PersonStore for FakePersonStore {
 
     fn merge_persons(&self, target: PersonId, source: PersonId) -> Result<usize, StorageError> {
         let mut inner = self.inner.lock().expect("Sperre");
+        if !inner.persons.contains_key(&target.get()) {
+            return Err(StorageError::NotFound(format!(
+                "Die Person {target} gibt es nicht."
+            )));
+        }
+        if !inner.persons.contains_key(&source.get()) {
+            return Err(StorageError::NotFound(format!(
+                "Die Person {source} gibt es nicht."
+            )));
+        }
         let faces = inner.faces.remove(&source.get()).unwrap_or_default();
         let moved = faces.len();
         inner.faces.entry(target.get()).or_default().extend(faces);
@@ -412,4 +424,33 @@ fn cluster_without_persons_reports_nothing() {
     .expect("Lauf");
 
     assert_eq!(summary.orphaned, 0);
+}
+
+// cli-pipeline-correctness AC-7: Umbenennen und Zusammenführen unbekannter
+// Personen liefern `PersonError::UnknownPerson` statt `StorageError::Unavailable`.
+#[test]
+fn rename_and_merge_unknown_person_return_unknown_person() {
+    let store = FakePersonStore::default();
+    store.add_cluster(1, &[10]);
+    let service = PersonService::new(&store);
+    let anna = service
+        .assign_cluster(ClusterId::new(1), "Anna")
+        .expect("Anna")
+        .person;
+
+    let rename_err = service
+        .rename(PersonId::new(999), "Neu")
+        .expect_err("unbekannte Person");
+    assert!(
+        matches!(rename_err, PersonError::UnknownPerson(id) if id == PersonId::new(999)),
+        "{rename_err:?}"
+    );
+
+    let merge_err = service
+        .merge(anna, PersonId::new(888))
+        .expect_err("unbekannte Quelle");
+    assert!(
+        matches!(merge_err, PersonError::UnknownPerson(id) if id == PersonId::new(888)),
+        "{merge_err:?}"
+    );
 }

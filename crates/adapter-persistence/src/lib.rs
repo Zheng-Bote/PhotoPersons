@@ -10,7 +10,7 @@
 //! Vektoren je Gesicht und Modell. Wer hier etwas anders macht als dort, baut
 //! einen Test, der nichts über den Betrieb aussagt.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 use photopersons_domain::{
@@ -33,6 +33,7 @@ struct State {
     sizes: HashMap<PhotoId, u64>,
     files: HashMap<String, StoredFile>,
     faces: Vec<(FaceId, StoredFace)>,
+    scanned: HashSet<(PhotoId, ModelName)>,
     embeddings: Vec<(FaceId, ModelName, Embedding)>,
     next_cluster_id: u64,
     clusters: Vec<(ClusterId, ModelName, String, Vec<FaceId>)>,
@@ -137,10 +138,11 @@ impl FaceStore for InMemoryPhotoRepository {
             .by_digest
             .values()
             .filter(|photo| {
-                !state
-                    .faces
-                    .iter()
-                    .any(|(_, face)| face.photo == **photo && &face.model == model)
+                !state.scanned.contains(&(**photo, model.clone()))
+                    && !state
+                        .faces
+                        .iter()
+                        .any(|(_, face)| face.photo == **photo && &face.model == model)
             })
             .filter_map(|photo| {
                 path_of(&state, *photo).map(|path| PhotoToProcess::new(*photo, path))
@@ -181,6 +183,8 @@ impl FaceStore for InMemoryPhotoRepository {
             }
             state.faces.push((id, stored));
         }
+
+        state.scanned.insert((photo, model.clone()));
 
         Ok(faces.len())
     }
@@ -371,5 +375,32 @@ mod tests {
             Ok(Some(photo))
         );
         assert_eq!(repository.size_of(photo), Ok(Some(2048)));
+    }
+
+    // cli-pipeline-correctness AC-1: Ein Foto mit 0 gespeicherten Gesichtern
+    // gilt für dieses Modell als untersucht und wird nicht erneut geliefert.
+    #[test]
+    fn zero_face_photo_is_not_reprocessed() {
+        let repository = InMemoryPhotoRepository::new();
+        let photo = repository
+            .upsert_photo(&digest(0x03), 512)
+            .expect("Bild anlegen");
+        repository
+            .save_file(&StoredFile::new("/a/leer.jpg".to_owned(), photo, 512, 1))
+            .expect("Fundstelle");
+        let model = ModelName::new("retinaface.onnx").expect("Modell");
+
+        assert_eq!(
+            repository
+                .photos_without_faces(&model)
+                .expect("offen")
+                .len(),
+            1
+        );
+        assert_eq!(repository.save_faces(photo, &model, &[]), Ok(0));
+        assert_eq!(
+            repository.photos_without_faces(&model).expect("offen"),
+            Vec::new()
+        );
     }
 }
