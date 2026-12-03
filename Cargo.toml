@@ -21,8 +21,8 @@ photopersons-adapter-vision = { path = "crates/adapter-vision" }
 clap = { version = "4.5", features = ["derive"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-wasmtime = "51"
-wasmtime-wasi = "51"
+wasmtime = { version = "51", default-features = false, features = ["std", "runtime", "cranelift", "component-model", "async", "parallel-compilation", "backtrace"] }
+wasmtime-wasi = { version = "51", default-features = false, features = ["p2"] }
 toml = "0.8"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }

@@ -154,6 +154,8 @@ Prüfungen des Hosts. Damit ein Fixture alle Ablehnungen abdeckt, wählt das **e
 | `z` | Nullvektor |
 | `e` | Meldung als Fehler |
 | `l` | Endlosschleife (prüft die Fuel-Grenze) |
+| `s` | blockierendes Schlafen (prüft das WASI-Sleep-Verbot) |
+| `m` | erst Speicher-Ablehnung, beim zweiten Aufruf Endlosschleife |
 | `f` | `load` scheitert |
 
 Ein Fixture mit versteckten Fällen wäre ein Test, der sich selbst nicht erklären kann —

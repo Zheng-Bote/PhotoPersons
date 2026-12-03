@@ -19,6 +19,8 @@
 //! | `b'z'` | Nullvektor |
 //! | `b'e'` | Meldung als Fehler |
 //! | `b'l'` | Endlosschleife (prüft die Fuel-Grenze) |
+//! | `b's'` | blockierendes Schlafen (prüft das WASI-Sleep-Verbot) |
+//! | `b'm'` | erst Speicher-Ablehnung, beim zweiten Aufruf Endlosschleife |
 //! | `b'f'` | `load` scheitert |
 //!
 //! Bauen: `cargo build --target wasm32-wasip2 --release` (siehe
@@ -40,6 +42,8 @@ enum Mode {
     Zero,
     Fail,
     Spin,
+    Sleep,
+    OomThenSpin,
 }
 
 /// Was `load` getan hat; `embed` verhält sich danach.
@@ -48,6 +52,7 @@ enum Mode {
 /// eine Ablage wäre Aufwand ohne Gewinn — und das Projekt verbietet es sich
 /// sonst überall.
 static STATE: std::sync::Mutex<Option<(Mode, u32)>> = std::sync::Mutex::new(None);
+static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 impl Guest for Demo {
     fn load(model: Vec<u8>, settings: Settings) -> Result<u32, String> {
@@ -57,24 +62,42 @@ impl Guest for Demo {
             Some(b'z') => Mode::Zero,
             Some(b'e') => Mode::Fail,
             Some(b'l') => Mode::Spin,
+            Some(b's') => Mode::Sleep,
+            Some(b'm') => Mode::OomThenSpin,
             Some(b'f') => return Err("die Gewichte sind unbrauchbar".to_owned()),
             _ => Mode::Normal,
         };
+        CALLS.store(0, std::sync::atomic::Ordering::Relaxed);
         *STATE.lock().expect("Sperre") = Some((mode, settings.dimensions));
         Ok(settings.dimensions)
     }
 
     fn embed(crop: Vec<u8>) -> Result<Vec<f32>, String> {
-        let (mode, dimensions) = STATE
-            .lock()
-            .expect("Sperre")
-            .expect("load vor embed");
+        let (mode, dimensions) = STATE.lock().expect("Sperre").expect("load vor embed");
 
         match mode {
             Mode::Fail => Err("das Plugin will nicht".to_owned()),
             Mode::Spin => loop {
                 std::hint::black_box(crop.len());
             },
+            Mode::Sleep => {
+                std::thread::sleep(std::time::Duration::from_secs(60));
+                Ok(vec![1.0; dimensions as usize])
+            }
+            Mode::OomThenSpin => {
+                let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if call == 0 {
+                    let mut buf = Vec::<u8>::new();
+                    if buf.try_reserve_exact(128 * 1024 * 1024).is_err() {
+                        return Err("speicher voll".to_owned());
+                    }
+                    Ok(vec![1.0; dimensions as usize])
+                } else {
+                    loop {
+                        std::hint::black_box(crop.len());
+                    }
+                }
+            }
             Mode::Zero => Ok(vec![0.0; dimensions as usize]),
             mode => {
                 let length = match mode {

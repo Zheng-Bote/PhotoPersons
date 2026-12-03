@@ -12,8 +12,8 @@ Da `SDD-022` in `sdd gate pre-merge` jedes aktive PRD unter `docs/prd/` auf Test
 |---|---|---|---|
 | **1 (CLI)** | `cli-security-hardening` | `0600`-DB, Log-Datenschutz, Config-/Input-/NaN-Härtung, atomarer Export, ONNX-Grenzen | Gemerged (#85 / PR #86) |
 | **2 (CLI)** | `cli-pipeline-correctness` | `detect`-Inkrementalität bei 0 Gesichtern, Batch-Scan & Summary-Fix, konfigurierbare Embedding-Dimension & Plugin-Modellname, 1×-Decode in `embed`, Anker-Cache | Gemerged (#87 / PR #88) |
-| **3 (CLI)** | `cli-clean-code-ci` | Zerlegung `adapter-sqlite`, toter Code & `tempfile`, Test-Härtung (`arch.rs`, `quality.rs`, `arcface.rs`), CI (`cargo-audit`, `cargo-llvm-cov`, `release.yml`, `pipefail`) | Umgesetzt (`feature/cli-clean-code-ci`, #89) |
-| **4 (WASM)** | `wasm-sandbox-hardening` | `probe()`-Speicherlimit, Schutz gegen WASI-Clock/`poll`-Blockade, `denied_memory`-Reset, volle `StoreLimits`, `from_answers` $O(N)$, Host-Bereinigung, CSV-Export & `NOTICE` | Vorbereitet unten (folgt nach CLI-Paketen) |
+| **3 (CLI)** | `cli-clean-code-ci` | Zerlegung `adapter-sqlite`, toter Code & `tempfile`, Test-Härtung (`arch.rs`, `quality.rs`, `arcface.rs`), CI (`cargo-audit`, `cargo-llvm-cov`, `release.yml`, `pipefail`) | Gemerged (#89 / PR #90) |
+| **4 (WASM)** | `wasm-sandbox-hardening` | `InstancePre` statt unbegrenzter `probe()`, Schutz gegen WASI-Clock/`poll`-Blockade, `denied_memory`-Reset, volle `StoreLimits`, `from_answers` $O(N)$, Host-Bereinigung, CSV-Export & `NOTICE` | Umgesetzt (`feature/wasm-sandbox-hardening`, #91) |
 
 ---
 
