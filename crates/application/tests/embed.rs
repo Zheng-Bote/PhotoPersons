@@ -270,3 +270,85 @@ fn redetection_drops_stale_embeddings() {
     assert_eq!(scope.skipped, 0);
     assert_eq!(scope.pending.len(), 1);
 }
+
+struct FailingLoader;
+
+impl photopersons_domain::ImageLoader for FailingLoader {
+    fn load(&self, path: &str) -> Result<Vec<u8>, ScanError> {
+        Err(ScanError::Unreadable {
+            path: path.to_owned(),
+            reason: "zugriff verweigert".to_owned(),
+        })
+    }
+}
+
+#[derive(Clone, Default)]
+struct LogBuffer(std::sync::Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogBuffer {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().expect("Sperre").extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogBuffer {
+    type Writer = Self;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+static EMBED_SINK: std::sync::OnceLock<std::sync::Arc<Mutex<Vec<u8>>>> = std::sync::OnceLock::new();
+static EMBED_READING: Mutex<()> = Mutex::new(());
+
+fn embed_sink() -> LogBuffer {
+    EMBED_SINK.get_or_init(|| {
+        let buffer = LogBuffer::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(buffer.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::WARN)
+            .finish();
+        let _ = tracing::subscriber::set_global_default(subscriber);
+        buffer.0
+    });
+    LogBuffer(EMBED_SINK.get().expect("Puffer gesetzt").clone())
+}
+
+// cli-security-hardening AC-2: Bei einem unlesbaren Foto enthält das WARN-Log
+// nur die technische Ursache, nicht den Dateipfad.
+#[test]
+fn unreadable_photo_warning_omits_path() {
+    let repository = InMemoryPhotoRepository::new();
+    let secret_path = "/Users/privat/geheimer-urlaub/foto-99.jpg";
+    photo_with_faces(&repository, 0x09, secret_path, 1, true);
+
+    let embedder = StubEmbedder::new();
+    let loader = FailingLoader;
+    let _guard = EMBED_READING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let buffer = embed_sink();
+    buffer.0.lock().expect("Sperre").clear();
+
+    let summary = EmbedService::new(&embedder, &repository, &loader)
+        .run()
+        .expect("Lauf");
+
+    assert_eq!(summary.failed, 1);
+    let output = String::from_utf8_lossy(&buffer.0.lock().expect("Sperre").clone()).into_owned();
+    assert!(
+        output.contains("zugriff verweigert"),
+        "Ursache fehlt: {output}"
+    );
+    assert!(
+        !output.contains(secret_path),
+        "Dateipfad darf nicht im WARN-Log stehen: {output}"
+    );
+}

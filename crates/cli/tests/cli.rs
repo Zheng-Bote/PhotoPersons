@@ -479,3 +479,48 @@ fn dry_run_is_announced() {
         "der echte Lauf behauptet einen Probelauf: {text}"
     );
 }
+
+// cli-security-hardening AC-6: Export schreibt atomar ohne zurückbleibende
+// Tempdateien und lehnt einen Symlink als Ziel ab, ohne das Ziel zu verändern.
+#[cfg(unix)]
+#[test]
+fn export_writes_atomically_and_rejects_symlinks() {
+    use std::os::unix::fs::symlink;
+
+    let (directory, config) = empty_bestand();
+    let victim = directory.path().join("geschuetzt.txt");
+    std::fs::write(&victim, "unberührt").expect("Zieldatei");
+    let link = directory.path().join("export-link.json");
+    symlink(&victim, &link).expect("Symlink");
+
+    let rejected = run(&["--config", &config, "export", link.to_str().expect("Pfad")]);
+    assert!(
+        !rejected.status.success(),
+        "Symlink-Export muss abgelehnt werden"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&victim).expect("lesen"),
+        "unberührt",
+        "Symlink-Ziel darf nicht verändert werden"
+    );
+
+    let real_target = directory.path().join("atomar.json");
+    let ok = run(&[
+        "--config",
+        &config,
+        "export",
+        real_target.to_str().expect("Pfad"),
+    ]);
+    assert!(ok.status.success(), "{}", stderr(&ok));
+    assert!(real_target.is_file());
+
+    let leftover_temps: Vec<_> = std::fs::read_dir(directory.path())
+        .expect("dir")
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp."))
+        .collect();
+    assert!(
+        leftover_temps.is_empty(),
+        "temporäre Dateien blieben liegen: {leftover_temps:?}"
+    );
+}

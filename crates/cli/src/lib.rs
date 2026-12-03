@@ -592,6 +592,28 @@ fn export(config: &Config, target: &Path) -> Result<(), CliError> {
         _ => {}
     }
 
+    // Symbolische Verknüpfungen und Verzeichnisse am Zielpfad ablehnen, bevor
+    // der Bestand gelesen oder eine Datei ersetzt wird (`constitution.md`, Security 5).
+    match std::fs::symlink_metadata(target) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(CliError::Path(format!(
+                "{}: Ziel ist eine symbolische Verknüpfung",
+                target.display()
+            )));
+        }
+        Ok(meta) if meta.is_dir() => {
+            return Err(CliError::Path(format!(
+                "{}: Ziel ist ein Verzeichnis",
+                target.display()
+            )));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(CliError::Path(format!("{}: {error}", target.display())));
+        }
+    }
+
     let repository = SqlitePhotoRepository::open(&config.database.path)?;
 
     // Ein Plugin wird vor dem Schreiben geladen: Ein kaputtes Plugin soll den
@@ -608,12 +630,60 @@ fn export(config: &Config, target: &Path) -> Result<(), CliError> {
         }
     };
 
-    std::fs::write(target, text.as_bytes())
+    write_atomic(target, text.as_bytes())
         .map_err(|error| CliError::Path(format!("{}: {error}", target.display())))?;
 
     tracing::info!(target = %target.display(), bytes = text.len(), "export geschrieben");
     println!("geschrieben:  {}", target.display());
     println!("bytes:        {}", text.len());
+    Ok(())
+}
+
+/// Schreibt `bytes` atomar über eine temporäre Datei im selben Verzeichnis und
+/// benennt erst nach vollständigem Schreiben um.
+fn write_atomic(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    let parent = match target.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    let stem = target
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("export");
+    let pid = std::process::id();
+
+    let (mut file, temp_path) = loop {
+        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(".{stem}.tmp.{pid}.{seq}"));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => break (file, candidate),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    };
+
+    let write_result = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+
+    if let Err(error) = write_result {
+        let _ = std::fs::remove_file(&temp_path);
+        return Err(error);
+    }
+
+    if let Err(error) = std::fs::rename(&temp_path, target) {
+        let _ = std::fs::remove_file(&temp_path);
+        return Err(error);
+    }
+
     Ok(())
 }
 

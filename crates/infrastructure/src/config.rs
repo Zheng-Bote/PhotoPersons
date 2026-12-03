@@ -92,13 +92,6 @@ impl Config {
                 "Der Schwellwert muss zwischen 0.0 und 2.0 liegen.",
             ));
         }
-
-        if !(0.0..=2.0).contains(&self.clustering.threshold) {
-            return Err(invalid(
-                "clustering.threshold",
-                "Der Kosinusabstand liegt zwischen 0.0 und 2.0.",
-            ));
-        }
         if self.clustering.min_points == 0 {
             return Err(invalid(
                 "clustering.min_points",
@@ -120,20 +113,34 @@ impl Config {
 
         self.validate_recognition(origin)?;
         self.validate_plugins(origin)?;
+        self.validate_detector(origin)?;
+        self.validate_embedding(origin)?;
+        Ok(())
+    }
 
-        // Detektor: Ein Schwellwert außerhalb 0..1 findet entweder alles oder
-        // nichts, eine Streuung von null erzeugt NaN-Tensoren — beides fällt
-        // sonst erst im Betrieb auf.
-        if self.detector.size == 0 {
+    /// Prüft die Einstellungen des Gesichtsdetektors.
+    fn validate_detector(&self, origin: &Path) -> Result<(), ConfigError> {
+        let invalid = |field: &str, reason: &str| ConfigError::Invalid {
+            path: origin.to_path_buf(),
+            field: field.to_owned(),
+            reason: reason.to_owned(),
+        };
+
+        if self.detector.size == 0 || self.detector.size > 4096 {
             return Err(invalid(
                 "detector.size",
-                "Die Modellgröße muss größer als null sein.",
+                "Die Modellgröße muss zwischen 1 und 4096 liegen.",
             ));
         }
-        if self.detector.std.contains(&0.0) {
+        if self
+            .detector
+            .std
+            .iter()
+            .any(|value| !value.is_finite() || *value == 0.0)
+        {
             return Err(invalid(
                 "detector.std",
-                "Die Streuung darf nicht null sein.",
+                "Die Streuung muss endlich und ungleich null sein.",
             ));
         }
         if self.detector.mean.iter().any(|value| !value.is_finite()) {
@@ -154,24 +161,84 @@ impl Config {
                 "Die Überlappung muss zwischen 0.0 und 1.0 liegen.",
             ));
         }
+        if self.detector.strides.contains(&0) {
+            return Err(invalid(
+                "detector.strides",
+                "Jede Schrittweite muss größer als null sein.",
+            ));
+        }
+        if self
+            .detector
+            .aspect_ratios
+            .iter()
+            .any(|value| !value.is_finite() || *value <= 0.0)
+        {
+            return Err(invalid(
+                "detector.aspect_ratios",
+                "Seitenverhältnisse müssen endlich und größer als null sein.",
+            ));
+        }
+        if self
+            .detector
+            .min_sizes
+            .iter()
+            .flatten()
+            .any(|value| !value.is_finite() || *value <= 0.0)
+        {
+            return Err(invalid(
+                "detector.min_sizes",
+                "Ankergrößen müssen endlich und größer als null sein.",
+            ));
+        }
+        if self
+            .detector
+            .variance
+            .iter()
+            .any(|value| !value.is_finite() || *value <= 0.0)
+        {
+            return Err(invalid(
+                "detector.variance",
+                "Varianzen müssen endlich und größer als null sein.",
+            ));
+        }
+        Ok(())
+    }
 
-        // Embedding-Modell: dieselben Überlegungen.
-        if self.embedding.size == 0 {
+    /// Prüft die Einstellungen des Embedding-Modells.
+    fn validate_embedding(&self, origin: &Path) -> Result<(), ConfigError> {
+        let invalid = |field: &str, reason: &str| ConfigError::Invalid {
+            path: origin.to_path_buf(),
+            field: field.to_owned(),
+            reason: reason.to_owned(),
+        };
+
+        if self.embedding.size == 0 || self.embedding.size > 1024 {
             return Err(invalid(
                 "embedding.size",
-                "Die Modellgröße muss größer als null sein.",
+                "Die Modellgröße muss zwischen 1 und 1024 liegen.",
             ));
         }
-        if self.embedding.std.contains(&0.0) {
+        if self.embedding.mean.iter().any(|value| !value.is_finite()) {
+            return Err(invalid(
+                "embedding.mean",
+                "Der Mittelwert muss endlich sein.",
+            ));
+        }
+        if self
+            .embedding
+            .std
+            .iter()
+            .any(|value| !value.is_finite() || *value == 0.0)
+        {
             return Err(invalid(
                 "embedding.std",
-                "Die Streuung darf nicht null sein.",
+                "Die Streuung muss endlich und ungleich null sein.",
             ));
         }
-        if self.embedding.dimensions == 0 {
+        if self.embedding.dimensions == 0 || self.embedding.dimensions > 4096 {
             return Err(invalid(
                 "embedding.dimensions",
-                "Die Dimension muss größer als null sein.",
+                "Die Dimension muss zwischen 1 und 4096 liegen.",
             ));
         }
         Ok(())
@@ -1188,6 +1255,75 @@ channel_order = "rgb"
                 .to_string()
                 .contains("photopersons-gibt-es-nicht.toml")
         );
+    }
+
+    // cli-security-hardening AC-3: Ungültige Schrittweiten, Seitenverhältnisse,
+    // nicht-endliche Werte und übergroße Modellmaße werden mit Feldnamen abgelehnt.
+    #[test]
+    fn invalid_detector_and_embedding_bounds_are_rejected() {
+        let cases = [
+            (
+                "strides-zero",
+                "[detector]\nstrides = [0, 16, 32]\n",
+                "detector.strides",
+            ),
+            (
+                "aspect-neg",
+                "[detector]\naspect_ratios = [-1.0]\n",
+                "detector.aspect_ratios",
+            ),
+            (
+                "aspect-nan",
+                "[detector]\naspect_ratios = [nan]\n",
+                "detector.aspect_ratios",
+            ),
+            (
+                "detector-std-inf",
+                "[detector]\nstd = [inf, 1.0, 1.0]\n",
+                "detector.std",
+            ),
+            (
+                "detector-min-sizes",
+                "[detector]\nmin_sizes = [[0.0, 32.0], [64.0, 128.0], [256.0, 512.0]]\n",
+                "detector.min_sizes",
+            ),
+            (
+                "detector-variance-nan",
+                "[detector]\nvariance = [0.1, nan]\n",
+                "detector.variance",
+            ),
+            (
+                "detector-size-huge",
+                "[detector]\nsize = 8192\n",
+                "detector.size",
+            ),
+            (
+                "embedding-size-huge",
+                "[embedding]\nsize = 2048\n",
+                "embedding.size",
+            ),
+            (
+                "embedding-mean-nan",
+                "[embedding]\nmean = [nan, 127.5, 127.5]\n",
+                "embedding.mean",
+            ),
+            (
+                "embedding-std-inf",
+                "[embedding]\nstd = [127.5, inf, 127.5]\n",
+                "embedding.std",
+            ),
+            (
+                "embedding-dim-huge",
+                "[embedding]\ndimensions = 8192\n",
+                "embedding.dimensions",
+            ),
+        ];
+
+        for (name, body, field) in cases {
+            let error = Config::from_toml_str(body, Path::new(name)).expect_err(name);
+            let message = error.to_string();
+            assert!(message.contains(field), "{name}: {message}");
+        }
     }
 }
 

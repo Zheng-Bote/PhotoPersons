@@ -72,6 +72,59 @@ const LOCATION_OUTPUTS: [&str; 2] = ["loc", "bbox"];
 const CONFIDENCE_OUTPUTS: [&str; 2] = ["conf", "score"];
 const LANDMARK_OUTPUTS: [&str; 2] = ["landms", "landmarks"];
 
+/// Maximale Dateigröße einer ONNX-Modelldatei (2 GiB; `constitution.md`,
+/// Security 6 und 7).
+pub const MAX_MODEL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+/// Obergrenze der Intra-Op-Threads je ONNX-Runtime-Sitzung (`constitution.md`,
+/// Security 7).
+pub const MAX_SESSION_THREADS: usize = 8;
+
+/// Begrenzte Thread-Anzahl für ONNX-Runtime-Sitzungen.
+#[must_use]
+pub fn bounded_session_threads() -> usize {
+    std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .clamp(1, MAX_SESSION_THREADS)
+}
+
+/// Prüft eine Modelldatei und baut eine ONNX-Runtime-Sitzung mit begrenzten
+/// Threads.
+pub(crate) fn load_session(
+    path: &Path,
+    selected: Selected,
+    max_bytes: u64,
+) -> Result<Session, VisionError> {
+    let metadata = std::fs::metadata(path)
+        .map_err(|_| VisionError::ModelUnavailable(format!("{} (Datei fehlt)", path.display())))?;
+    if !metadata.is_file() {
+        return Err(VisionError::ModelUnavailable(format!(
+            "{} (Datei fehlt)",
+            path.display()
+        )));
+    }
+    if metadata.len() > max_bytes {
+        return Err(VisionError::ModelUnavailable(format!(
+            "{} überschreitet das Größenlimit von {max_bytes} Bytes",
+            path.display()
+        )));
+    }
+
+    let threads = bounded_session_threads();
+    let environment = shared_environment()?;
+    let mut builder = Session::builder(environment)
+        .map_err(|error| VisionError::ModelUnavailable(format!("{}: {error}", path.display())))?
+        .with_intra_threads(threads)
+        .map_err(|error| VisionError::ModelUnavailable(format!("Threads: {error}")))?
+        .with_inter_threads(1)
+        .map_err(|error| VisionError::ModelUnavailable(format!("Threads: {error}")))?
+        .with_execution_providers(backend::providers(selected))
+        .map_err(|error| VisionError::ModelUnavailable(format!("Backend `{selected}`: {error}")))?;
+    builder
+        .commit_from_file(path)
+        .map_err(|error| VisionError::ModelUnavailable(format!("{}: {error}", path.display())))
+}
+
 /// Ein RetinaFace-Detektor auf ONNX Runtime.
 pub struct OnnxDetector {
     session: Mutex<Session>,
@@ -98,35 +151,33 @@ impl OnnxDetector {
     /// # Errors
     ///
     /// Liefert [`VisionError::ModelUnavailable`] mit dem Pfad, wenn die Datei
-    /// fehlt oder nicht ladbar ist.
+    /// fehlt, das Größenlimit überschreitet oder nicht ladbar ist.
     pub fn load(path: impl AsRef<Path>, settings: DetectorSettings) -> Result<Self, VisionError> {
-        let path = path.as_ref();
-        if !path.is_file() {
-            return Err(VisionError::ModelUnavailable(format!(
-                "{} (Datei fehlt)",
-                path.display()
-            )));
-        }
+        Self::load_with_max_bytes(path, settings, MAX_MODEL_BYTES)
+    }
 
+    /// Lädt ein Modell aus einer Datei mit expliziter Größenobergrenze.
+    ///
+    /// # Errors
+    ///
+    /// Wie [`Self::load`].
+    pub fn load_with_max_bytes(
+        path: impl AsRef<Path>,
+        settings: DetectorSettings,
+        max_bytes: u64,
+    ) -> Result<Self, VisionError> {
+        let path = path.as_ref();
         let model = ModelName::new(path.to_string_lossy().to_string())
             .map_err(|error| VisionError::ModelUnavailable(error.to_string()))?;
 
         let selected = backend::resolve(settings.backend)?;
-        let environment = shared_environment()?;
-        let mut builder = Session::builder(environment)
-            .map_err(|error| VisionError::ModelUnavailable(format!("{}: {error}", path.display())))?
-            .with_execution_providers(backend::providers(selected))
-            .map_err(|error| {
-                VisionError::ModelUnavailable(format!("Backend `{selected}`: {error}"))
-            })?;
-        let session = builder.commit_from_file(path).map_err(|error| {
-            VisionError::ModelUnavailable(format!("{}: {error}", path.display()))
-        })?;
+        let session = load_session(path, selected, max_bytes)?;
 
         debug!(
             model = model.as_str(),
             size = settings.size,
             backend = %selected,
+            threads = bounded_session_threads(),
             "detektor geladen"
         );
 

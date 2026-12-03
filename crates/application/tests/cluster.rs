@@ -653,3 +653,120 @@ fn without_plugin_the_builtin_runs() {
     assert_eq!(stored[0].0, "dbscan");
     assert_eq!(stored[0].1.len(), 2);
 }
+
+/// Testdoppel für `PersonStore`, das eine verwaiste Person mit bekanntem Namen
+/// meldet — prüft den Datenschutz der Warnmeldung.
+struct OrphanPersonStore {
+    orphans: Vec<photopersons_domain::StoredPerson>,
+}
+
+impl photopersons_domain::PersonStore for OrphanPersonStore {
+    fn person_by_name(
+        &self,
+        _name: &photopersons_domain::PersonName,
+    ) -> Result<Option<photopersons_domain::PersonId>, StorageError> {
+        Ok(None)
+    }
+
+    fn create_person(
+        &self,
+        _name: &photopersons_domain::PersonName,
+    ) -> Result<photopersons_domain::PersonId, StorageError> {
+        Ok(photopersons_domain::PersonId::new(1))
+    }
+
+    fn rename_person(
+        &self,
+        _person: photopersons_domain::PersonId,
+        _name: &photopersons_domain::PersonName,
+    ) -> Result<(), StorageError> {
+        Ok(())
+    }
+
+    fn cluster_faces(&self, _cluster: ClusterId) -> Result<Vec<FaceId>, StorageError> {
+        Ok(Vec::new())
+    }
+
+    fn has_cluster(&self, _cluster: ClusterId) -> Result<bool, StorageError> {
+        Ok(false)
+    }
+
+    fn assign_cluster(
+        &self,
+        _cluster: ClusterId,
+        _person: photopersons_domain::PersonId,
+    ) -> Result<usize, StorageError> {
+        Ok(0)
+    }
+
+    fn add_faces(
+        &self,
+        _person: photopersons_domain::PersonId,
+        _faces: &[FaceId],
+    ) -> Result<usize, StorageError> {
+        Ok(0)
+    }
+
+    fn merge_persons(
+        &self,
+        _target: photopersons_domain::PersonId,
+        _source: photopersons_domain::PersonId,
+    ) -> Result<usize, StorageError> {
+        Ok(0)
+    }
+
+    fn persons(&self) -> Result<Vec<photopersons_domain::StoredPerson>, StorageError> {
+        Ok(self.orphans.clone())
+    }
+
+    fn persons_without_cluster(
+        &self,
+        _model: &ModelName,
+    ) -> Result<Vec<photopersons_domain::StoredPerson>, StorageError> {
+        Ok(self.orphans.clone())
+    }
+}
+
+// cli-security-hardening AC-2: Warnungen über verwaiste Personen nennen nur
+// Kennung und Gesichtszahl, nie den Personennamen.
+#[test]
+fn orphan_warning_omits_person_name() {
+    let model = model();
+    let store = two_groups();
+    let secret_name = "GeheimerTestPersonenname42";
+    let persons = OrphanPersonStore {
+        orphans: vec![photopersons_domain::StoredPerson {
+            id: photopersons_domain::PersonId::new(77),
+            name: photopersons_domain::PersonName::parse(secret_name).expect("Name"),
+            faces: vec![FaceId::new(1), FaceId::new(2)],
+            photos: 1,
+        }],
+    };
+
+    let messages = capture_logs(|| {
+        let summary = ClusterService::new(
+            &store,
+            &model,
+            Method::Dbscan,
+            0.10,
+            ClusterSettings::default(),
+        )
+        .with_persons(&persons)
+        .run()
+        .expect("Lauf");
+        assert_eq!(summary.orphaned, 1);
+    });
+
+    let orphan_lines: Vec<&String> = messages
+        .iter()
+        .filter(|line| line.contains("person hat keine gruppe mehr"))
+        .collect();
+    assert!(!orphan_lines.is_empty(), "Warnung fehlt: {messages:?}");
+    for line in orphan_lines {
+        assert!(line.contains("77"), "Personenkennung fehlt: {line}");
+        assert!(
+            !line.contains(secret_name),
+            "Personenname darf nicht im WARN-Log stehen: {line}"
+        );
+    }
+}

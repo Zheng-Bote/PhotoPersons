@@ -22,7 +22,7 @@ use tracing::debug;
 use crate::align::{Similarity, TEMPLATE_SIZE, crop_aligned};
 use crate::backend::{self, Requested, Selected};
 use crate::decode::{DecodedImage, decode};
-use crate::onnx::shared_environment;
+use crate::onnx::{MAX_MODEL_BYTES, bounded_session_threads, load_session};
 
 /// Einstellungen des Embedding-Modells.
 #[derive(Debug, Clone, PartialEq)]
@@ -77,35 +77,34 @@ impl ArcFaceEmbedder {
     /// # Errors
     ///
     /// Liefert [`VisionError::ModelUnavailable`] mit dem Pfad, wenn die Datei
-    /// fehlt oder nicht ladbar ist, und wenn das verlangte Backend fehlt.
+    /// fehlt, das Größenlimit überschreitet oder nicht ladbar ist, und wenn das
+    /// verlangte Backend fehlt.
     pub fn load(path: impl AsRef<Path>, settings: EmbedderSettings) -> Result<Self, VisionError> {
-        let path = path.as_ref();
-        if !path.is_file() {
-            return Err(VisionError::ModelUnavailable(format!(
-                "{} (Datei fehlt)",
-                path.display()
-            )));
-        }
+        Self::load_with_max_bytes(path, settings, MAX_MODEL_BYTES)
+    }
 
+    /// Lädt ein Modell aus einer Datei mit expliziter Größenobergrenze.
+    ///
+    /// # Errors
+    ///
+    /// Wie [`Self::load`].
+    pub fn load_with_max_bytes(
+        path: impl AsRef<Path>,
+        settings: EmbedderSettings,
+        max_bytes: u64,
+    ) -> Result<Self, VisionError> {
+        let path = path.as_ref();
         let model = ModelName::new(path.to_string_lossy().to_string())
             .map_err(|error| VisionError::ModelUnavailable(error.to_string()))?;
 
         let selected = backend::resolve(settings.backend)?;
-        let environment = shared_environment()?;
-        let mut builder = Session::builder(environment)
-            .map_err(|error| VisionError::ModelUnavailable(format!("{}: {error}", path.display())))?
-            .with_execution_providers(backend::providers(selected))
-            .map_err(|error| {
-                VisionError::ModelUnavailable(format!("Backend `{selected}`: {error}"))
-            })?;
-        let session = builder.commit_from_file(path).map_err(|error| {
-            VisionError::ModelUnavailable(format!("{}: {error}", path.display()))
-        })?;
+        let session = load_session(path, selected, max_bytes)?;
 
         debug!(
             model = model.as_str(),
             size = settings.size,
             backend = %selected,
+            threads = bounded_session_threads(),
             "embedding-modell geladen"
         );
 

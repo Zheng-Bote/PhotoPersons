@@ -24,6 +24,12 @@ use walkdir::WalkDir;
 /// Größe des Lesepuffers beim Hashen.
 const BUFFER_BYTES: usize = 64 * 1024;
 
+/// Maximale Dateigröße, die [`FsPhotoSource`] als Bild in den Speicher lädt.
+///
+/// Schutz gegen übergroße oder manipulierte Dateien (`constitution.md`,
+/// Security 6).
+pub const MAX_IMAGE_BYTES: u64 = 128 * 1024 * 1024;
+
 /// Liest Bilddateien aus dem Dateisystem.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FsPhotoSource;
@@ -178,12 +184,49 @@ fn hash_file(path: &Path) -> Result<Sha256Digest, String> {
     Sha256Digest::from_hex(&hex).map_err(|error| error.to_string())
 }
 
-impl ImageLoader for FsPhotoSource {
-    fn load(&self, path: &str) -> Result<Vec<u8>, ScanError> {
-        std::fs::read(path).map_err(|error| ScanError::Unreadable {
+/// Lädt eine reguläre Datei bis höchstens `max_bytes` Bytes.
+fn load_with_limit(path: &str, max_bytes: u64) -> Result<Vec<u8>, ScanError> {
+    let file = File::open(path).map_err(|error| ScanError::Unreadable {
+        path: path.to_owned(),
+        reason: error.to_string(),
+    })?;
+    let metadata = file.metadata().map_err(|error| ScanError::Unreadable {
+        path: path.to_owned(),
+        reason: error.to_string(),
+    })?;
+    if !metadata.is_file() {
+        return Err(ScanError::Unreadable {
+            path: path.to_owned(),
+            reason: "keine reguläre Datei".to_owned(),
+        });
+    }
+    if metadata.len() > max_bytes {
+        return Err(ScanError::Unreadable {
+            path: path.to_owned(),
+            reason: format!("Datei überschreitet das Größenlimit von {max_bytes} Bytes"),
+        });
+    }
+
+    let capacity = usize::try_from(metadata.len()).unwrap_or(0);
+    let mut bytes = Vec::with_capacity(capacity);
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|error| ScanError::Unreadable {
             path: path.to_owned(),
             reason: error.to_string(),
-        })
+        })?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > max_bytes {
+        return Err(ScanError::Unreadable {
+            path: path.to_owned(),
+            reason: format!("Datei überschreitet das Größenlimit von {max_bytes} Bytes"),
+        });
+    }
+    Ok(bytes)
+}
+
+impl ImageLoader for FsPhotoSource {
+    fn load(&self, path: &str) -> Result<Vec<u8>, ScanError> {
+        load_with_limit(path, MAX_IMAGE_BYTES)
     }
 }
 
@@ -262,5 +305,24 @@ mod tests {
     fn missing_root_is_reported() {
         let error = FsPhotoSource::new().list(&["/gibt/es/nicht".to_owned()]);
         assert!(matches!(error, Err(ScanError::Unreadable { .. })));
+    }
+
+    // cli-security-hardening AC-5: Übergroße und nicht-reguläre Dateien werden
+    // beim Laden mit ScanError::Unreadable abgelehnt.
+    #[test]
+    fn oversized_and_non_regular_files_are_rejected() {
+        let dir = tempfile::tempdir().expect("Tempverzeichnis");
+        let file = dir.path().join("gross.jpg");
+        std::fs::write(&file, vec![0_u8; 64]).expect("schreiben");
+
+        let oversized = load_with_limit(file.to_str().expect("Pfad"), 32)
+            .expect_err("Datei über Limit muss scheitern");
+        assert!(matches!(oversized, ScanError::Unreadable { .. }));
+        assert!(oversized.to_string().contains("Größenlimit"), "{oversized}");
+
+        let dir_err = FsPhotoSource::new()
+            .load(dir.path().to_str().expect("Pfad"))
+            .expect_err("Verzeichnis ist keine reguläre Datei");
+        assert!(matches!(dir_err, ScanError::Unreadable { .. }));
     }
 }

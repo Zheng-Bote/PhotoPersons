@@ -52,16 +52,14 @@ impl SqlitePhotoRepository {
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
-            std::fs::create_dir_all(parent).map_err(|error| {
-                StorageError::Unavailable(format!(
-                    "Verzeichnis {} lässt sich nicht anlegen: {error}",
-                    parent.display()
-                ))
-            })?;
+            create_private_dir(parent)?;
         }
+        ensure_private_db_file(path)?;
         let connection = Connection::open(path)
             .map_err(|error| StorageError::Unavailable(format!("open: {error}")))?;
-        Self::from_connection(connection, path.to_path_buf())
+        let repository = Self::from_connection(connection, path.to_path_buf())?;
+        harden_sidecars(path)?;
+        Ok(repository)
     }
 
     /// Öffnet einen Bestand ohne Datei, nur für Tests und Werkzeuge.
@@ -125,6 +123,95 @@ impl SqlitePhotoRepository {
 
 fn unavailable(error: &rusqlite::Error) -> StorageError {
     StorageError::Unavailable(error.to_string())
+}
+
+/// Legt fehlende Elternverzeichnisse an (unter Unix privat mit `0700`).
+fn create_private_dir(parent: &Path) -> Result<(), StorageError> {
+    if parent.exists() {
+        return Ok(());
+    }
+    #[cfg(unix)]
+    let result = {
+        use std::os::unix::fs::DirBuilderExt as _;
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true).mode(0o700);
+        builder.create(parent)
+    };
+    #[cfg(not(unix))]
+    let result = std::fs::create_dir_all(parent);
+
+    result.map_err(|error| {
+        StorageError::Unavailable(format!(
+            "Verzeichnis {} lässt sich nicht anlegen: {error}",
+            parent.display()
+        ))
+    })
+}
+
+/// Erstellt eine neue Datenbankdatei atomar mit `0600` oder verengt eine
+/// bestehende auf `0600` (`constitution.md`, Security 2).
+#[cfg(unix)]
+fn ensure_private_db_file(path: &Path) -> Result<(), StorageError> {
+    use std::fs::{OpenOptions, Permissions};
+    use std::io::ErrorKind;
+    use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+
+    match OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+    {
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+            std::fs::set_permissions(path, Permissions::from_mode(0o600)).map_err(|err| {
+                StorageError::Unavailable(format!(
+                    "Dateirechte 0600 für {} ließen sich nicht setzen: {err}",
+                    path.display()
+                ))
+            })
+        }
+        Err(error) => Err(StorageError::Unavailable(format!(
+            "Datenbankdatei {} lässt sich nicht anlegen: {error}",
+            path.display()
+        ))),
+    }
+}
+
+#[cfg(not(unix))]
+fn ensure_private_db_file(_path: &Path) -> Result<(), StorageError> {
+    Ok(())
+}
+
+/// Verengt vorhandene SQLite-Nebendateien (`-wal`, `-shm`) unter Unix auf `0600`.
+#[cfg(unix)]
+fn harden_sidecars(path: &Path) -> Result<(), StorageError> {
+    use std::ffi::OsString;
+    use std::fs::Permissions;
+    use std::io::ErrorKind;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    for suffix in ["-wal", "-shm"] {
+        let mut sidecar = OsString::from(path.as_os_str());
+        sidecar.push(suffix);
+        let sidecar_path = PathBuf::from(sidecar);
+        match std::fs::set_permissions(&sidecar_path, Permissions::from_mode(0o600)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(StorageError::Unavailable(format!(
+                    "Dateirechte 0600 für {} ließen sich nicht setzen: {error}",
+                    sidecar_path.display()
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn harden_sidecars(_path: &Path) -> Result<(), StorageError> {
+    Ok(())
 }
 
 fn version(connection: &Connection) -> Result<i64, StorageError> {
@@ -1584,6 +1671,96 @@ mod tests {
         let repository = repo();
         assert_eq!(repository.has_cluster(ClusterId::new(99)), Ok(false));
         assert_eq!(repository.cluster_faces(ClusterId::new(99)), Ok(Vec::new()));
+    }
+
+    // cli-security-hardening AC-1: Neue Datenbank und WAL/SHM-Nebendateien
+    // werden unter Unix mit 0600 angelegt.
+    #[cfg(unix)]
+    #[test]
+    fn database_and_sidecars_have_mode_0600() {
+        use std::ffi::OsString;
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let directory = tempfile::tempdir().expect("Verzeichnis");
+        let nested = directory.path().join("private");
+        let path = nested.join("bestand.sqlite");
+
+        let repository = SqlitePhotoRepository::open(&path).expect("Bestand öffnen");
+        let _ = photo(&repository, 1);
+
+        let db_mode = std::fs::metadata(&path)
+            .expect("Metadaten")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(db_mode, 0o600, "Datenbank muss 0600 haben, war {db_mode:o}");
+
+        let dir_mode = std::fs::metadata(&nested)
+            .expect("Verzeichnis")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            dir_mode, 0o700,
+            "neu angelegtes Verzeichnis muss 0700 haben"
+        );
+
+        for suffix in ["-wal", "-shm"] {
+            let mut sidecar = OsString::from(path.as_os_str());
+            sidecar.push(suffix);
+            let sidecar_path = PathBuf::from(sidecar);
+            if sidecar_path.exists() {
+                let mode = std::fs::metadata(&sidecar_path)
+                    .expect("Sidecar")
+                    .permissions()
+                    .mode()
+                    & 0o777;
+                assert_eq!(
+                    mode,
+                    0o600,
+                    "Nebendatei {} muss 0600 haben, war {mode:o}",
+                    sidecar_path.display()
+                );
+            }
+        }
+    }
+
+    // cli-security-hardening AC-1: Eine bestehende weltlesbare Datenbank (0644)
+    // und vorhandene Nebendateien werden beim Öffnen auf 0600 verengt.
+    #[cfg(unix)]
+    #[test]
+    fn existing_world_readable_db_is_tightened_to_0600() {
+        use std::ffi::OsString;
+        use std::fs::Permissions;
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let directory = tempfile::tempdir().expect("Verzeichnis");
+        let path = directory.path().join("alt.sqlite");
+        {
+            let connection = Connection::open(&path).expect("Altbestand");
+            connection
+                .execute_batch("PRAGMA journal_mode = WAL; CREATE TABLE dummy (id INTEGER);")
+                .expect("Tabelle");
+        }
+        std::fs::set_permissions(&path, Permissions::from_mode(0o644)).expect("0644 setzen");
+        let mut wal = OsString::from(path.as_os_str());
+        wal.push("-wal");
+        let wal_path = PathBuf::from(wal);
+        std::fs::write(&wal_path, b"").expect("WAL anlegen");
+        std::fs::set_permissions(&wal_path, Permissions::from_mode(0o644)).expect("WAL 0644");
+
+        let _repository = SqlitePhotoRepository::open(&path).expect("Bestand öffnen");
+
+        let db_mode = std::fs::metadata(&path).expect("DB").permissions().mode() & 0o777;
+        assert_eq!(db_mode, 0o600, "DB muss auf 0600 verengt werden");
+        if wal_path.exists() {
+            let wal_mode = std::fs::metadata(&wal_path)
+                .expect("WAL")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(wal_mode, 0o600, "WAL muss auf 0600 verengt werden");
+        }
     }
 }
 

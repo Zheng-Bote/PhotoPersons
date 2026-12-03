@@ -242,3 +242,37 @@ fn model_without_landmarks_reports_none() {
     assert_eq!(faces.len(), 1);
     assert_eq!(faces[0].landmarks(), None);
 }
+
+// cli-security-hardening AC-7: Modelldateien oberhalb der Größenobergrenze
+// werden vor dem Laden abgelehnt, und die ONNX-Sitzung nutzt begrenzte Threads.
+#[test]
+fn oversized_model_file_is_rejected_and_threads_are_bounded() {
+    let error = OnnxDetector::load_with_max_bytes(fixture_path(), settings(), 16)
+        .expect_err("Modell über Größenlimit muss abgelehnt werden");
+    assert!(
+        matches!(error, photopersons_domain::VisionError::ModelUnavailable(_)),
+        "{error}"
+    );
+    assert!(error.to_string().contains("Größenlimit"), "{error}");
+
+    let embed_error = photopersons_adapter_vision::ArcFaceEmbedder::load_with_max_bytes(
+        fixture_path(),
+        photopersons_adapter_vision::EmbedderSettings::default(),
+        16,
+    )
+    .expect_err("Embedding-Modell über Größenlimit muss abgelehnt werden");
+    assert!(
+        matches!(
+            embed_error,
+            photopersons_domain::VisionError::ModelUnavailable(_)
+        ),
+        "{embed_error}"
+    );
+
+    let threads = photopersons_adapter_vision::bounded_session_threads();
+    assert!(
+        (1..=photopersons_adapter_vision::MAX_SESSION_THREADS).contains(&threads),
+        "Threads außerhalb 1..={}: {threads}",
+        photopersons_adapter_vision::MAX_SESSION_THREADS
+    );
+}
