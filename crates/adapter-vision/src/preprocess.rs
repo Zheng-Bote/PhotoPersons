@@ -107,11 +107,21 @@ impl Letterbox {
         width: u32,
         height: u32,
     ) -> photopersons_domain::Landmark {
+        let max_x = (width as f32 - 1.0).max(0.0);
+        let max_y = (height as f32 - 1.0).max(0.0);
         let x = (point.x - self.pad_x) / self.scale;
         let y = (point.y - self.pad_y) / self.scale;
         photopersons_domain::Landmark::new(
-            x.clamp(0.0, width as f32 - 1.0),
-            y.clamp(0.0, height as f32 - 1.0),
+            if x.is_finite() {
+                x.clamp(0.0, max_x)
+            } else {
+                0.0
+            },
+            if y.is_finite() {
+                y.clamp(0.0, max_y)
+            } else {
+                0.0
+            },
         )
     }
 
@@ -121,12 +131,31 @@ impl Letterbox {
     /// # Errors
     ///
     /// Liefert [`VisionError::Inference`], wenn die Box nach der Umrechnung
-    /// keine Fläche mehr hat — etwa weil sie vollständig im Auffüllrand lag.
+    /// keine Fläche mehr hat — etwa weil sie vollständig im Auffüllrand lag —
+    /// oder nicht-endliche Koordinaten enthält.
     pub fn to_image(self, area: ModelBox, width: u32, height: u32) -> Result<FaceBox, VisionError> {
+        if !area.x.is_finite()
+            || !area.y.is_finite()
+            || !area.width.is_finite()
+            || !area.height.is_finite()
+            || !self.scale.is_finite()
+            || self.scale <= 0.0
+        {
+            return Err(VisionError::Inference(
+                "Die Box enthält nicht-endliche Koordinaten.".to_owned(),
+            ));
+        }
+
         let left = (area.x - self.pad_x) / self.scale;
         let top = (area.y - self.pad_y) / self.scale;
         let right = (area.x + area.width - self.pad_x) / self.scale;
         let bottom = (area.y + area.height - self.pad_y) / self.scale;
+
+        if !left.is_finite() || !top.is_finite() || !right.is_finite() || !bottom.is_finite() {
+            return Err(VisionError::Inference(
+                "Die umgerechnete Box ist nicht endlich.".to_owned(),
+            ));
+        }
 
         let left = left.max(0.0);
         let top = top.max(0.0);
@@ -380,5 +409,19 @@ mod tests {
         assert!((a.iou(a) - 1.0).abs() < 1e-6);
         let far = ModelBox::new(100.0, 100.0, 10.0, 10.0);
         assert!(a.iou(far).abs() < 1e-6);
+    }
+
+    // cli-security-hardening AC-4: Nicht-endliche Boxen werden bei der
+    // Umrechnung ins Bild abgelehnt statt als Null-Box durchzurutschen.
+    #[test]
+    fn nan_box_is_rejected() {
+        let image = solid(64, 32, [0, 0, 0]);
+        let input =
+            prepare(&image, 32, [0.0; 3], [1.0; 3], ChannelOrder::Rgb).expect("Vorverarbeitung");
+        let nan_box = ModelBox::new(f32::NAN, 4.0, 8.0, 8.0);
+        assert!(input.letterbox.to_image(nan_box, 64, 32).is_err());
+
+        let inf_box = ModelBox::new(4.0, 4.0, f32::INFINITY, 8.0);
+        assert!(input.letterbox.to_image(inf_box, 64, 32).is_err());
     }
 }

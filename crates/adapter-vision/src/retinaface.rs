@@ -219,7 +219,7 @@ pub fn decode(
                 face_probability(confidences[index * 2], confidences[index * 2 + 1])
             }
         };
-        if confidence < threshold {
+        if !confidence.is_finite() || confidence < threshold {
             continue;
         }
 
@@ -228,18 +228,32 @@ pub fn decode(
         let center_y = anchor.center_y + offsets[1] * variance[0] * anchor.height;
         let width = anchor.width * (offsets[2] * variance[1]).exp();
         let height = anchor.height * (offsets[3] * variance[1]).exp();
+        if !center_x.is_finite()
+            || !center_y.is_finite()
+            || !width.is_finite()
+            || !height.is_finite()
+            || width <= 0.0
+            || height <= 0.0
+        {
+            continue;
+        }
 
         // Landmarken liegen wie die Box als Offset relativ zum Anker vor:
         // Mittelpunkt plus Offset, skaliert mit Varianz und Ankergröße.
-        let points = landmarks.map(|values| {
-            std::array::from_fn(|point| {
+        // Enthält eine Landmarke NaN/Inf, werden sie für dieses Gesicht verworfen.
+        let points = landmarks.and_then(|values| {
+            let candidate: [Landmark; 5] = std::array::from_fn(|point| {
                 let dx = values[index * 10 + point * 2];
                 let dy = values[index * 10 + point * 2 + 1];
                 Landmark::new(
                     anchor.center_x + dx * variance[0] * anchor.width,
                     anchor.center_y + dy * variance[0] * anchor.height,
                 )
-            })
+            });
+            candidate
+                .iter()
+                .all(|point| point.x.is_finite() && point.y.is_finite())
+                .then_some(candidate)
         });
 
         found.push(Detection {
@@ -266,12 +280,14 @@ pub fn non_maximum_suppression(
     iou_threshold: f32,
     limit: usize,
 ) -> Vec<Detection> {
-    detections.sort_by(|left, right| {
-        right
-            .confidence
-            .partial_cmp(&left.confidence)
-            .unwrap_or(std::cmp::Ordering::Equal)
+    detections.retain(|candidate| {
+        candidate.confidence.is_finite()
+            && candidate.area.x.is_finite()
+            && candidate.area.y.is_finite()
+            && candidate.area.width.is_finite()
+            && candidate.area.height.is_finite()
     });
+    detections.sort_by(|left, right| right.confidence.total_cmp(&left.confidence));
 
     let mut kept: Vec<Detection> = Vec::new();
     for candidate in detections {
@@ -649,5 +665,61 @@ mod tests {
             },
         ];
         assert_eq!(non_maximum_suppression(detections, 0.4, 2).len(), 2);
+    }
+
+    // cli-security-hardening AC-4: Nicht-endliche Konfidenzen, Offsets und
+    // Landmarken führen weder zu falschen Treffern noch zu einem Panic im NMS.
+    #[test]
+    fn nan_confidence_and_offsets_do_not_panic_or_match() {
+        let config = fixture_config();
+        let anchors = anchors(32, 32, &config);
+
+        let mut locations = vec![0.0_f32; anchors.len() * 4];
+        let mut confidences = background_logits(anchors.len());
+        let mut landmarks = vec![0.0_f32; anchors.len() * 10];
+
+        // Anker 0: NaN-Konfidenz muss verworfen werden.
+        confidences[1] = f32::NAN;
+        // Anker 1: gültige Konfidenz, aber Inf-Breite (exp(1000)) -> verworfen.
+        confidences[3] = 0.99;
+        locations[4 + 2] = 1000.0;
+        // Anker 2: gültige Konfidenz und Box, aber NaN-Landmarke -> Box bleibt ohne Landmarken.
+        confidences[5] = 0.95;
+        landmarks[2 * 10] = f32::NAN;
+
+        let found = decode(
+            &locations,
+            &confidences,
+            &anchors,
+            config.variance,
+            0.5,
+            ConfidenceMode::Softmax,
+            Some(&landmarks),
+        )
+        .expect("Dekodierung");
+        assert_eq!(found.len(), 1);
+        assert!(found[0].landmarks.is_none());
+
+        // Auch direkt ins NMS gegebene NaN-Kandidaten dürfen weder paniken noch überleben.
+        let dirty = vec![
+            Detection {
+                area: ModelBox::new(1.0, 1.0, 4.0, 4.0),
+                confidence: f32::NAN,
+                landmarks: None,
+            },
+            Detection {
+                area: ModelBox::new(10.0, 10.0, 4.0, 4.0),
+                confidence: 0.8,
+                landmarks: None,
+            },
+            Detection {
+                area: ModelBox::new(f32::NAN, 1.0, 4.0, 4.0),
+                confidence: 0.9,
+                landmarks: None,
+            },
+        ];
+        let kept = non_maximum_suppression(dirty, 0.4, 10);
+        assert_eq!(kept.len(), 1);
+        assert!((kept[0].confidence - 0.8).abs() < 1e-6);
     }
 }

@@ -11,8 +11,14 @@
 //! nicht abgefangen: Ein Fehler beim Dekodieren ist ein Fehler, kein leeres
 //! Bild mit Gesichtern darin.
 
-use image::ImageReader;
+use image::{ImageReader, Limits};
 use photopersons_domain::{ImageFormat, VisionError};
+
+/// Maximale Kantenlänge eines dekodierten Bildes in Pixeln.
+pub const MAX_IMAGE_DIMENSION: u32 = 32_768;
+
+/// Maximales Speicherbudget beim Dekodieren eines Bildes in Bytes.
+pub const MAX_DECODE_ALLOC_BYTES: u64 = 256 * 1024 * 1024;
 
 /// Ein dekodiertes Bild in 8-Bit-RGB.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,23 +86,47 @@ impl DecodedImage {
     }
 }
 
-/// Dekodiert ein Bild in RGB.
+/// Standard-Grenzen für die Bilddekodierung (`constitution.md`, Security 6).
+#[must_use]
+pub fn default_decode_limits() -> Limits {
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MAX_IMAGE_DIMENSION);
+    limits.max_image_height = Some(MAX_IMAGE_DIMENSION);
+    limits.max_alloc = Some(MAX_DECODE_ALLOC_BYTES);
+    limits
+}
+
+/// Dekodiert ein Bild in RGB mit den Standardgrenzen gegen Dekompressionsbomben.
 ///
 /// # Errors
 ///
 /// Liefert [`VisionError::UnsupportedFormat`] für HEIF/HEIC, weil die
 /// Dekodierung eine C-Bibliothek verlangt, und [`VisionError::Inference`], wenn
-/// die Bytes nicht zu einem Bild passen.
+/// die Bytes nicht zu einem Bild passen oder die Dekodiergrenzen überschreiten.
 pub fn decode(bytes: &[u8], format: ImageFormat) -> Result<DecodedImage, VisionError> {
+    decode_with_limits(bytes, format, default_decode_limits())
+}
+
+/// Dekodiert ein Bild in RGB mit expliziten Dekodiergrenzen.
+///
+/// # Errors
+///
+/// Wie [`decode`].
+pub fn decode_with_limits(
+    bytes: &[u8],
+    format: ImageFormat,
+    limits: Limits,
+) -> Result<DecodedImage, VisionError> {
     if format == ImageFormat::Heif {
         return Err(VisionError::UnsupportedFormat(
             "HEIF/HEIC wird nicht dekodiert; dafür wäre eine C-Bibliothek nötig.".to_owned(),
         ));
     }
 
-    let reader = ImageReader::new(std::io::Cursor::new(bytes))
+    let mut reader = ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|error| VisionError::Inference(format!("Format nicht erkennbar: {error}")))?;
+    reader.limits(limits);
     let decoded = reader
         .decode()
         .map_err(|error| VisionError::Inference(format!("Dekodierung fehlgeschlagen: {error}")))?;
@@ -161,5 +191,17 @@ mod tests {
         let error = DecodedImage::new(2, 2, vec![0; 11]).expect_err("falsche Länge");
         assert!(matches!(error, VisionError::Inference(_)));
         assert!(DecodedImage::new(0, 2, Vec::new()).is_err());
+    }
+
+    // cli-security-hardening AC-5: Bilder oberhalb der Dekodiergrenzen werden
+    // mit VisionError::Inference abgelehnt, bevor riesige Puffer entstehen.
+    #[test]
+    fn oversized_image_dimensions_are_rejected() {
+        let png = png_bytes(16, 16);
+        let mut tight = default_decode_limits();
+        tight.max_image_width = Some(8);
+        let error = decode_with_limits(&png, ImageFormat::Png, tight)
+            .expect_err("Bild über Breitenlimit muss abgelehnt werden");
+        assert!(matches!(error, VisionError::Inference(_)), "{error}");
     }
 }

@@ -234,9 +234,9 @@ impl<'a> ClusterService<'a> {
     ///
     /// Das Neuclustern ersetzt die Gruppen; eine Person bleibt mit Namen und
     /// Gesichtern bestehen, verliert aber ihre Gruppe. Statt das zu
-    /// verschweigen, steht jede betroffene Person mit Kennung und Name im
-    /// Protokoll — nur der Name, den der Nutzer selbst vergeben hat, und keine
-    /// Vektoren oder Bildinhalte (`constitution.md`, Security 3).
+    /// verschweigen, steht jede betroffene Person mit Kennung und Gesichtszahl
+    /// im Protokoll — ohne Namen, Vektoren oder Bildinhalte (`constitution.md`,
+    /// Security 3).
     fn report_orphans(&self) -> Result<u64, ClusterError> {
         let Some(persons) = self.persons else {
             return Ok(0);
@@ -246,7 +246,6 @@ impl<'a> ClusterService<'a> {
         for person in &orphans {
             tracing::warn!(
                 person = %person.id,
-                name = %person.name,
                 faces = person.face_count(),
                 "person hat keine gruppe mehr in diesem modell"
             );

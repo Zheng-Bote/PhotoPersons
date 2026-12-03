@@ -136,7 +136,16 @@ impl<'a> EmbedService<'a> {
                 Ok(bytes) => bytes,
                 Err(error) => {
                     summary.failed += u64::try_from(tasks.len()).unwrap_or(0);
-                    tracing::warn!(reason = %error, "foto nicht lesbar");
+                    // `ScanError::Unreadable::Display` enthält den Pfad; im
+                    // Standard-Log erscheint nur die technische Ursache, der
+                    // Pfad bleibt auf DEBUG (`constitution.md`, Security 3).
+                    let reason = match &error {
+                        photopersons_domain::ScanError::Unreadable { reason, .. } => {
+                            reason.as_str()
+                        }
+                        photopersons_domain::ScanError::Storage(_) => "speicherfehler",
+                    };
+                    tracing::warn!(reason = %reason, "foto nicht lesbar");
                     tracing::debug!(path = %path, "betroffenes foto");
                     continue;
                 }

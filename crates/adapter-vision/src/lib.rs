@@ -23,8 +23,13 @@ pub mod retinaface;
 pub use align::{ARCFACE_TEMPLATE, Similarity, TEMPLATE_SIZE, crop_aligned};
 pub use arcface::{ArcFaceEmbedder, EmbedderSettings};
 pub use backend::{Requested, Selected};
-pub use decode::{DecodedImage, decode};
-pub use onnx::{DetectorSettings, OnnxDetector};
+pub use decode::{
+    DecodedImage, MAX_DECODE_ALLOC_BYTES, MAX_IMAGE_DIMENSION, decode, decode_with_limits,
+    default_decode_limits,
+};
+pub use onnx::{
+    DetectorSettings, MAX_MODEL_BYTES, MAX_SESSION_THREADS, OnnxDetector, bounded_session_threads,
+};
 pub use preprocess::{ChannelOrder, Letterbox, ModelBox, ModelInput, prepare};
 pub use retinaface::{
     Anchor, AnchorConfig, ConfidenceMode, Detection, anchors, non_maximum_suppression,
