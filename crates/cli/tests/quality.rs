@@ -103,13 +103,8 @@ fn readme_names_the_minimum_macos() {
     );
 }
 
-/// Alle Lizenzangaben aus `cargo metadata`, ohne JSON-Abhängigkeit.
-///
-/// Die Suche nach `"license":"` ist bewusst grob: Lizenzangaben enthalten keine
-/// Anführungszeichen, und eine neue Abhängigkeit mit exotischer Schreibweise
-/// fiele höchstens aus der Prüfung heraus — sie führte nicht zu einem falschen
-/// Befund.
-fn declared_licenses() -> Vec<String> {
+/// Alle Pakete und ihre Lizenzangaben aus `cargo metadata` (über `serde_json`).
+fn package_licenses() -> Vec<(String, Option<String>)> {
     let output = Command::new(env!("CARGO"))
         .args(["metadata", "--format-version", "1"])
         .current_dir(workspace_root())
@@ -117,29 +112,35 @@ fn declared_licenses() -> Vec<String> {
         .expect("cargo metadata ausführbar");
     assert!(output.status.success(), "cargo metadata scheitert");
 
-    let text = String::from_utf8_lossy(&output.stdout);
-    let mut licenses = Vec::new();
-    let mut rest = text.as_ref();
-    while let Some(start) = rest.find("\"license\":\"") {
-        let tail = &rest[start + "\"license\":\"".len()..];
-        if let Some(end) = tail.find('"') {
-            licenses.push(tail[..end].to_owned());
-            rest = &tail[end..];
-        } else {
-            break;
-        }
-    }
-    licenses
+    let metadata: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("cargo metadata liefert gültiges JSON");
+    let packages = metadata["packages"]
+        .as_array()
+        .expect("`packages`-Array in cargo metadata");
+
+    packages
+        .iter()
+        .map(|package| {
+            let name = package["name"].as_str().unwrap_or("<unbekannt>").to_owned();
+            let version = package["version"].as_str().unwrap_or("?");
+            let license = package["license"].as_str().map(str::to_owned);
+            (format!("{name} {version}"), license)
+        })
+        .collect()
 }
 
 // release-build-fix AC-3 / constitution.md Strikte Regeln 9: Keine
 // Abhängigkeit steht ausschließlich unter einer GPL. Eine Lizenz, die GPL nur
 // als eine von mehreren Optionen nennt, ist zulässig — gewählt wird dann die
 // permissive Variante.
+// cli-clean-code-ci AC-4: Lizenzprüfung basiert auf `serde_json` über `cargo metadata`.
 #[test]
 fn no_dependency_is_gpl_only() {
     let mut offenders = Vec::new();
-    for license in declared_licenses() {
+    for (package, license) in package_licenses() {
+        let Some(license) = license else {
+            continue;
+        };
         let upper = license.to_uppercase();
         if !upper.contains("GPL") {
             continue;
@@ -149,7 +150,7 @@ fn no_dependency_is_gpl_only() {
             || upper.contains("BSD")
             || upper.contains("MOZILLA");
         if !has_permissive_alternative {
-            offenders.push(license);
+            offenders.push(format!("{package} ({license})"));
         }
     }
     offenders.sort();
@@ -157,6 +158,53 @@ fn no_dependency_is_gpl_only() {
     assert!(
         offenders.is_empty(),
         "Abhängigkeiten ohne permissive Lizenzoption: {offenders:?}"
+    );
+}
+
+// cli-clean-code-ci AC-4: Jedes Paket im Abhängigkeitsbaum trägt eine
+// nicht-leere Lizenzangabe (`license: null` oder leer wird abgelehnt).
+#[test]
+fn every_dependency_declares_a_license() {
+    let missing: Vec<String> = package_licenses()
+        .into_iter()
+        .filter(|(_, license)| {
+            license
+                .as_deref()
+                .is_none_or(|value| value.trim().is_empty())
+        })
+        .map(|(package, _)| package)
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "Pakete ohne Lizenzangabe in cargo metadata: {missing:?}"
+    );
+}
+
+// cli-clean-code-ci AC-2: Das CLI zieht den reinen In-Memory-Testadapter
+// (`photopersons-adapter-persistence`) nicht mehr als Laufzeitabhängigkeit ein.
+#[test]
+fn cli_does_not_depend_on_in_memory_adapter() {
+    let manifest = std::fs::read_to_string(workspace_root().join("crates/cli/Cargo.toml"))
+        .expect("crates/cli/Cargo.toml lesbar");
+    assert!(
+        !manifest.contains("photopersons-adapter-persistence"),
+        "crates/cli/Cargo.toml darf nicht von photopersons-adapter-persistence abhängen"
+    );
+}
+
+// cli-clean-code-ci AC-7: Die CI prüft Abhängigkeiten mit `cargo audit` und
+// misst die Testabdeckung mit `cargo llvm-cov`.
+#[test]
+fn ci_runs_audit_and_coverage() {
+    let workflow = std::fs::read_to_string(workspace_root().join(".github/workflows/sdd.yml"))
+        .expect("Workflow lesbar");
+    assert!(
+        workflow.contains("cargo audit"),
+        "Der CI-Workflow führt `cargo audit` nicht aus"
+    );
+    assert!(
+        workflow.contains("cargo llvm-cov"),
+        "Der CI-Workflow führt `cargo llvm-cov` nicht aus"
     );
 }
 

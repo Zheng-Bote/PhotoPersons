@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 
 # Der Kern hängt bewusst an keiner Infrastruktur-Bibliothek. Jede Abhängigkeit
-# hier muss fachlich begründet sein; crates/domain/tests/layering.rs prüft das.
+# hier muss fachlich begründet sein; crates/domain/tests/arch.rs prüft das.
 [dependencies]
 serde.workspace = true
 

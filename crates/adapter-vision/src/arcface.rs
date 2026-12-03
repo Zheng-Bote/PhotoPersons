@@ -244,18 +244,33 @@ impl FaceEmbedder for ArcFaceEmbedder {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
 
     // face-embedding AC-4: Ein Ausschnitt in falscher Größe wird abgelehnt,
     // statt stillschweigend verzerrt zu werden.
+    // cli-clean-code-ci AC-3: Der Test prüft `ArcFaceEmbedder::embed_aligned`
+    // real gegen das Fixture-Modell statt nur Defaults abzulesen.
     #[test]
     fn wrong_crop_size_is_rejected() {
-        let settings = EmbedderSettings::default();
-        // Der Test konstruiert keinen Detektor; die Größenprüfung liegt vor dem
-        // Modellzugriff und lässt sich deshalb ohne Modell prüfen.
-        assert_eq!(settings.size, TEMPLATE_SIZE);
-        assert_eq!(settings.dimensions, 512);
-        assert_eq!(settings.mean, [127.5, 127.5, 127.5]);
-        assert_eq!(settings.std, [127.5, 127.5, 127.5]);
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("fixtures")
+            .join("embedding-fixture.onnx");
+        let settings = EmbedderSettings {
+            backend: Requested::Cpu,
+            ..EmbedderSettings::default()
+        };
+        let embedder = ArcFaceEmbedder::load(fixture, settings).expect("Fixture laden");
+        let wrong_crop =
+            DecodedImage::new(64, 64, vec![0_u8; 64 * 64 * 3]).expect("Testbild 64x64");
+
+        let error = embedder
+            .embed_aligned(&wrong_crop)
+            .expect_err("Ausschnitt in falscher Größe muss abgelehnt werden");
+        assert!(
+            matches!(error, VisionError::Inference(ref reason) if reason.contains("64×64") && reason.contains("112×112")),
+            "erwartet Größenfehler, war: {error}"
+        );
     }
 }

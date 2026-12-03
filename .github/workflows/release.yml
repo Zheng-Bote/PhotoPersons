@@ -8,7 +8,7 @@ on:
     tags: ["v*"]
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   package:
@@ -47,11 +47,14 @@ jobs:
         run: echo "value=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
 
       - name: Paketieren
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+          TARGET: ${{ matrix.target }}
         run: |
           tools/package.sh \
             --binary target/release/photopersons \
-            --version "${{ steps.version.outputs.value }}" \
-            --target "${{ matrix.target }}" \
+            --version "$VERSION" \
+            --target "$TARGET" \
             --out dist
 
       # Belegt, dass das .deb ein .deb ist — auf macOS gibt es kein dpkg-deb,
@@ -66,17 +69,26 @@ jobs:
           done
 
       - name: Prüfsummen belegen
-        run: ( cd dist && shasum -a 256 -c SHA256SUMS 2>/dev/null || sha256sum -c SHA256SUMS )
+        run: |
+          cd dist
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum -c SHA256SUMS
+          else
+            shasum -a 256 -c SHA256SUMS
+          fi
 
       # Die Formel entsteht aus der Vorlage, damit ihre Prüfsumme zur
       # ausgelieferten Datei passt und niemand sie von Hand einsetzt.
       - name: Homebrew-Formel erzeugen
         if: contains(matrix.target, 'apple-darwin')
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+          TARGET: ${{ matrix.target }}
         run: |
-          version="${{ steps.version.outputs.value }}"
-          archive="photopersons-${version}-${{ matrix.target }}.tar.gz"
-          sha="$(cut -d' ' -f1 "dist/SHA256SUMS")"
-          sed -e "s/@VERSION@/${version}/g" \
+          archive="photopersons-${VERSION}-${TARGET}.tar.gz"
+          sha="$(awk -v target="$archive" '$2 == target { print $1 }' dist/SHA256SUMS)"
+          [ -n "$sha" ] || { echo "keine Prüfsumme für $archive gefunden" >&2; exit 1; }
+          sed -e "s/@VERSION@/${VERSION}/g" \
               -e "s/@SHA256@/${sha}/g" \
               -e "s/@ARCHIVE@/${archive}/g" \
               packaging/homebrew/photopersons.rb.in > "dist/photopersons.rb"
@@ -90,6 +102,8 @@ jobs:
   publish:
     name: publish
     needs: package
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
       # `gh release` braucht ein Git-Repository, um das Ziel zu bestimmen —

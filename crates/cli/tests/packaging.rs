@@ -533,3 +533,70 @@ fn expand_notes_path(template: &str, version: &str) -> String {
         .replace("${TAG#v}", version)
         .replace("${TAG}", &format!("v{version}"))
 }
+
+// cli-clean-code-ci AC-5: `tools/package.sh` läuft mit `set -euo pipefail` und
+// meldet fehlende Optionswerte klar über `die` statt stillem Abbruch.
+#[cfg(unix)]
+#[test]
+fn package_script_uses_pipefail_and_rejects_dangling_flag() {
+    let script_path = workspace_root().join("tools/package.sh");
+    let script = std::fs::read_to_string(&script_path).expect("package.sh lesbar");
+    assert!(
+        script.contains("set -euo pipefail"),
+        "tools/package.sh muss `set -euo pipefail` setzen"
+    );
+
+    let output = Command::new(&script_path)
+        .arg("--binary")
+        .output()
+        .expect("package.sh ausführbar");
+    assert_eq!(output.status.code(), Some(2), "Exit-Code 2 erwartet");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("--binary verlangt einen Wert"),
+        "klare Fehlermeldung erwartet, war: {stderr}"
+    );
+}
+
+// cli-clean-code-ci AC-6: `.github/workflows/release.yml` gewährt auf
+// Workflow-Ebene nur `contents: read`, vergibt `contents: write` nur im
+// `publish`-Job, nutzt `env:` statt Shell-Interpolation und prüft/extrahiert
+// `SHA256SUMS` ohne Fehlermaskierung.
+#[test]
+fn release_workflow_scopes_permissions_and_avoids_shell_interpolation() {
+    let workflow = std::fs::read_to_string(workspace_root().join(".github/workflows/release.yml"))
+        .expect("release.yml lesbar");
+
+    let (header, rest) = workflow.split_once("\njobs:").expect("jobs:-Abschnitt");
+    assert!(
+        header.contains("contents: read"),
+        "Workflow-Ebene muss `contents: read` setzen"
+    );
+    assert!(
+        !header.contains("contents: write"),
+        "Workflow-Ebene darf kein globales `contents: write` vergeben"
+    );
+
+    let (_, publish) = rest.split_once("\n  publish:").expect("publish-Job");
+    assert!(
+        publish.contains("contents: write"),
+        "publish-Job braucht `contents: write`"
+    );
+
+    assert!(
+        !workflow.contains("--version \"${{") && !workflow.contains("--target \"${{"),
+        "Paketieren darf keine `${{ ... }}`-Ausdrücke direkt in der Shell interpolieren"
+    );
+    assert!(
+        !workflow.contains("version=\"${{") && !workflow.contains("-${{ matrix.target }}.tar.gz"),
+        "Homebrew-Schritt darf keine `${{ ... }}`-Ausdrücke direkt in der Shell interpolieren"
+    );
+    assert!(
+        !workflow.contains("2>/dev/null || sha256sum"),
+        "Prüfsummenprüfung darf Fehler nicht über `2>/dev/null ||` verdecken"
+    );
+    assert!(
+        workflow.contains("awk -v target=\"$archive\""),
+        "Homebrew-SHA muss gezielt für das jeweilige Archiv aus SHA256SUMS gelesen werden"
+    );
+}

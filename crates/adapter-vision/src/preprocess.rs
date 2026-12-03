@@ -40,8 +40,8 @@ impl ChannelOrder {
     pub const fn source_channel(self, target: usize) -> usize {
         match (self, target) {
             (Self::Rgb, index) => index,
-            // BGR: Zielkanal 0 kommt aus Rot (Quellindex 0), Zielkanal 2 aus
-            // Blau (Quellindex 2) — die Reihenfolge wird also gespiegelt.
+            // BGR: Zielkanal 0 kommt aus Blau (Quellindex 2), Zielkanal 2 aus
+            // Rot (Quellindex 0) — die Reihenfolge wird also gespiegelt.
             (Self::Bgr, 0) => 2,
             (Self::Bgr, 1) => 1,
             (Self::Bgr, _) => 0,

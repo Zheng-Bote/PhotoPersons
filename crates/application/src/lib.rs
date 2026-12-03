@@ -24,6 +24,11 @@ use photopersons_domain::{FaceDetector, FaceEmbedder, PhotoRepository, StorageEr
 pub use recognize::{RecognizeError, RecognizeService, RecognizeSummary};
 pub use scan::{ScanService, ScanSummary};
 
+/// Die Dateiendung eines Pfades nach dem letzten Punkt (leer, wenn keine vorhanden ist).
+pub(crate) fn file_extension(path: &str) -> &str {
+    path.rsplit_once('.').map_or("", |(_, extension)| extension)
+}
+
 /// Der zusammengesetzte Anwendungskontext.
 ///
 /// Die Ports sind als `Arc<dyn …>` gehalten: Adapter werden beim Start gewählt

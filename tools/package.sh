@@ -14,7 +14,7 @@
 # Zwei Eigenschaften sind Absicht und werden geprüft:
 #   * Zwei Läufe über dasselbe Binary ergeben bytegleiche Dateien.
 #   * Ein fehlender oder unbrauchbarer Parameter erzeugt kein halbes Paket.
-set -eu
+set -euo pipefail
 
 FIXED_DATE="202001010000"
 DEFAULT_MAINTAINER="ZHENG Robert <zheng.bote@googlemail.com>"
@@ -37,11 +37,17 @@ usage() {
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --binary) binary="${2:-}"; shift 2 ;;
-        --version) version="${2:-}"; shift 2 ;;
-        --target) target="${2:-}"; shift 2 ;;
-        --out) out="${2:-}"; shift 2 ;;
-        --maintainer) maintainer="${2:-}"; shift 2 ;;
+        --binary|--version|--target|--out|--maintainer)
+            [ $# -ge 2 ] || die "$1 verlangt einen Wert"
+            case "$1" in
+                --binary) binary="$2" ;;
+                --version) version="$2" ;;
+                --target) target="$2" ;;
+                --out) out="$2" ;;
+                --maintainer) maintainer="$2" ;;
+            esac
+            shift 2
+            ;;
         -h|--help) usage ;;
         *) die "unbekannte Angabe: $1" ;;
     esac
