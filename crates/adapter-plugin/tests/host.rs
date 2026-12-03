@@ -211,3 +211,101 @@ fn rebuild_is_documented() {
         assert!(readme.contains(required), "im README fehlt: {required}");
     }
 }
+
+// wasm-sandbox-hardening AC-1: `WasmFormatter` und `WasmClusterer` prüfen die
+// Schnittstelle beim Laden statisch über `InstancePre` ohne Gast-Speicher mit
+// `usize::MAX` oder `PROBE_FUEL` freizugeben.
+#[test]
+fn load_validates_interface_statically_without_unbounded_probe() {
+    let source = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lib.rs"))
+        .expect("adapter-plugin/src/lib.rs lesbar");
+    assert!(
+        !source.contains("PROBE_FUEL"),
+        "unbegrenztes PROBE_FUEL darf nicht mehr im Host stehen"
+    );
+    assert!(
+        !source.contains("build_store(&self.engine, PROBE_FUEL"),
+        "keine unbegrenzte Probe-Instanziierung"
+    );
+
+    // Ein kleines Speicherlimit (1 MiB) lässt die statische Schnittstellenprüfung
+    // bestehen und greift erst beim Ausführen.
+    let formatter =
+        WasmFormatter::with_limits(fixture("export-csv.wasm"), 100_000_000, 1).expect("geladen");
+    assert!(formatter.format(&document()).is_err());
+
+    // Eine fremde ABI wird weiterhin sofort beim Laden statisch abgelehnt.
+    assert!(WasmFormatter::load(fixture("foreign-abi.wasm")).is_err());
+}
+
+// wasm-sandbox-hardening AC-4: Übergroße `.wasm`-Dateien (über `MAX_PLUGIN_BYTES`)
+// sowie Verzeichnisse werden vor dem Einlesen abgelehnt.
+#[test]
+fn oversized_plugin_file_is_rejected_before_reading() {
+    let directory = tempfile::tempdir().expect("Verzeichnis");
+    let huge = directory.path().join("huge.wasm");
+    let file = std::fs::File::create(&huge).expect("Datei anlegen");
+    file.set_len(photopersons_adapter_plugin::MAX_PLUGIN_BYTES + 1)
+        .expect("Sparse-Größe setzen");
+    drop(file);
+
+    let error = WasmFormatter::load(&huge).expect_err("übergroße Datei muss abgelehnt werden");
+    let message = error.to_string();
+    assert!(
+        message.contains("überschreitet das Limit"),
+        "Größenlimit fehlt in Meldung: {message}"
+    );
+
+    let dir_error =
+        WasmFormatter::load(directory.path()).expect_err("Verzeichnis muss abgelehnt werden");
+    assert!(
+        dir_error.to_string().contains("keine reguläre Datei"),
+        "unerwartete Meldung für Verzeichnis: {dir_error}"
+    );
+}
+
+// wasm-sandbox-hardening AC-6: Das CSV-Export-Plugin entschärft führende
+// Formelzeichen (`=`, `+`, `-`, `@`, `\t`, `\r`) gegen CSV-Formula-Injection.
+#[test]
+fn csv_export_neutralizes_formula_injection() {
+    let formatter = WasmFormatter::load(fixture("export-csv.wasm")).expect("geladen");
+    let doc = ExportDocument::from_persons(vec![
+        ExportPerson {
+            id: PersonId::new(1),
+            name: PersonName::parse("=cmd|' /C calc'!A0").expect("Name"),
+            faces: 1,
+            photos: vec![ExportPhoto {
+                id: PhotoId::new(10),
+                paths: vec!["+HYPERLINK(\"http://example.test\")".to_owned()],
+            }],
+        },
+        ExportPerson {
+            id: PersonId::new(2),
+            name: PersonName::parse("-1+1").expect("Name"),
+            faces: 1,
+            photos: vec![ExportPhoto {
+                id: PhotoId::new(11),
+                paths: vec!["@SUM(A1:A2)".to_owned()],
+            }],
+        },
+        ExportPerson {
+            id: PersonId::new(3),
+            name: PersonName::parse("Anna").expect("Name"),
+            faces: 1,
+            photos: vec![ExportPhoto {
+                id: PhotoId::new(12),
+                paths: vec!["/normal/bild.jpg".to_owned()],
+            }],
+        },
+    ]);
+
+    let csv = formatter.format(&doc).expect("CSV");
+    assert!(csv.contains("\"'=cmd|' /C calc'!A0\""), "{csv}");
+    assert!(
+        csv.contains("\"'+HYPERLINK(\"\"http://example.test\"\")\""),
+        "{csv}"
+    );
+    assert!(csv.contains("\"'-1+1\""), "{csv}");
+    assert!(csv.contains("\"'@SUM(A1:A2)\""), "{csv}");
+    assert!(csv.contains("3,\"Anna\",1,1,\"/normal/bild.jpg\""), "{csv}");
+}

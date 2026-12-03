@@ -317,3 +317,65 @@ fn model_name_identifies_the_component() {
         "der Modellname {name} nennt die Komponente nicht"
     );
 }
+
+// wasm-sandbox-hardening AC-2: Ein Plugin, das über `wasi:clocks/monotonic-clock`
+// blockierend schlafen will, wird sofort abgebrochen statt den Host-Thread ohne
+// Fuel-Verbrauch zu blockieren.
+#[test]
+fn blocking_wasi_sleep_is_rejected_immediately() {
+    let plugin = embedder(b"s").expect("geladen");
+    let bytes = png(160, 160);
+    let started = std::time::Instant::now();
+
+    let error = plugin
+        .embed(ImageRef::new(&bytes, ImageFormat::Png), &face())
+        .expect_err("blockierendes Schlafen muss sofort scheitern");
+    let elapsed = started.elapsed();
+
+    assert!(
+        elapsed < std::time::Duration::from_secs(5),
+        "der Host-Thread wurde {elapsed:?} blockiert statt sofort abzubrechen"
+    );
+    let text = error.to_string();
+    assert!(
+        text.contains("blockierendes Warten"),
+        "die Meldung muss den Grund nennen: {text}"
+    );
+}
+
+// wasm-sandbox-hardening AC-3: `denied_memory` wird vor jedem `embed`-Aufruf
+// zurückgesetzt; eine frühere Speicherablehnung darf einen späteren Fuel-Abbruch
+// nicht fälschlich als Speicherlimit melden.
+#[test]
+fn denied_memory_is_reset_between_embed_calls() {
+    let mut limited = settings();
+    limited.fuel = 1_000_000;
+    let plugin =
+        WasmEmbedder::load(fixture("embed-demo.wasm"), b"m", "demo", limited).expect("geladen");
+    let bytes = png(160, 160);
+
+    // 1. Aufruf: Gast versucht 128 MiB > 64 MiB anzufordern -> `denied_memory`
+    // wird im Limiter gesetzt, Gast fängt `try_reserve_exact` sauber ab.
+    let first = plugin
+        .embed(ImageRef::new(&bytes, ImageFormat::Png), &face())
+        .expect_err("erster Aufruf scheitert an Speicher");
+    assert!(
+        first.to_string().contains("speicher voll"),
+        "erster Aufruf muss Fehler des Gasts melden: {first}"
+    );
+
+    // 2. Aufruf: Gast dreht eine Endlosschleife -> muss als Fuel-Limit
+    // klassifiziert werden, nicht fälschlich als Speicherlimit vom 1. Aufruf.
+    let second = plugin
+        .embed(ImageRef::new(&bytes, ImageFormat::Png), &face())
+        .expect_err("zweiter Aufruf muss am Fuel-Limit scheitern");
+    let text = second.to_string();
+    assert!(
+        text.contains("Fuel-Limit"),
+        "erwartet war Fuel-Limit, war: {text}"
+    );
+    assert!(
+        !text.contains("Speicherlimit"),
+        "alter Speicher-Zustand darf nicht nachwirken: {text}"
+    );
+}

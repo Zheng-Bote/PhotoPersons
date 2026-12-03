@@ -24,8 +24,11 @@ use photopersons_domain::{
     ExportDocument, ExportFormatter, ExportPerson, ExportPhoto, FaceEmbedder, FaceId, FormatError,
     ImageRef, Labels, Method, ModelName, VisionError,
 };
-use wasmtime::component::{Component, Linker};
+use wasmtime::component::{Component, HasData, Linker, Resource};
 use wasmtime::{Config as WasmConfig, Engine, Store, StoreLimits, StoreLimitsBuilder};
+use wasmtime_wasi::clocks::WasiClocksView as _;
+use wasmtime_wasi::p2::DynPollable;
+use wasmtime_wasi::p2::bindings::clocks::monotonic_clock;
 use wasmtime_wasi::{ResourceTable, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 
 // Das WIT ist die Wahrheit über die Schnittstelle; die Bindings entstehen
@@ -80,12 +83,23 @@ pub const DEFAULT_FUEL: u64 = 100_000_000;
 /// Vorgabe für den Speicher eines Plugins in Megabyte.
 pub const DEFAULT_MEMORY_MB: u64 = 64;
 
-/// Fuel für die Schnittstellenprüfung beim Laden.
+/// Maximale Dateigröße einer WebAssembly-Komponente in Bytes (128 MiB).
 ///
-/// Reichlich bemessen: Die Prüfung soll belegen, dass die Komponente die
-/// richtige Schnittstelle anbietet, nicht dass sie in die Grenzen des
-/// Betreibers passt.
-const PROBE_FUEL: u64 = 10_000_000_000;
+/// Schützt den Host vor OOM-Versuchen durch übergroße `.wasm`-Dateien bereits
+/// vor dem Einlesen (`constitution.md`, Security 6 & 7).
+pub const MAX_PLUGIN_BYTES: u64 = 128 * 1024 * 1024;
+
+/// Obergrenze für Tabellenelemente je Store.
+const MAX_TABLE_ELEMENTS: usize = 100_000;
+
+/// Obergrenze für Kerninstanzen je Store.
+const MAX_INSTANCES: usize = 64;
+
+/// Obergrenze für lineare Speicher je Store.
+const MAX_MEMORIES: usize = 16;
+
+/// Obergrenze für WebAssembly-Tabellen je Store.
+const MAX_TABLES: usize = 16;
 
 /// Fehler beim Laden oder Ausführen eines Plugins.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -172,6 +186,7 @@ struct State {
     wasi: WasiCtx,
     table: ResourceTable,
     limiter: Limiter,
+    denied_blocking_wait: bool,
 }
 
 /// Speichergrenze, die mitzählt, ob sie etwas abgelehnt hat.
@@ -224,12 +239,90 @@ impl WasiView for State {
     }
 }
 
+/// Marker-Typ für die nicht-blockierende `wasi:clocks/monotonic-clock`-Bindung.
+struct NonBlockingClocks;
+
+impl HasData for NonBlockingClocks {
+    type Data<'a> = NonBlockingClocksView<'a>;
+}
+
+/// Sicht auf [`State`], die blockierendes Warten in der Sandbox unterbindet
+/// (`constitution.md`, Security 7) und die Ablehnung plattformunabhängig im
+/// Store-Zustand vermerkt.
+struct NonBlockingClocksView<'a>(&'a mut State);
+
+impl monotonic_clock::Host for NonBlockingClocksView<'_> {
+    fn now(&mut self) -> wasmtime::Result<monotonic_clock::Instant> {
+        let mut clocks = self.0.clocks();
+        monotonic_clock::Host::now(&mut clocks)
+    }
+
+    fn resolution(&mut self) -> wasmtime::Result<monotonic_clock::Instant> {
+        let mut clocks = self.0.clocks();
+        monotonic_clock::Host::resolution(&mut clocks)
+    }
+
+    fn subscribe_instant(
+        &mut self,
+        when: monotonic_clock::Instant,
+    ) -> wasmtime::Result<Resource<DynPollable>> {
+        let now = {
+            let mut clocks = self.0.clocks();
+            monotonic_clock::Host::now(&mut clocks)?
+        };
+        if when > now {
+            self.0.denied_blocking_wait = true;
+            return Err(wasmtime::format_err!(
+                "blockierendes Warten (wasi:clocks/monotonic-clock) ist in der Sandbox nicht erlaubt"
+            ));
+        }
+        let mut clocks = self.0.clocks();
+        monotonic_clock::Host::subscribe_duration(&mut clocks, 0)
+    }
+
+    fn subscribe_duration(
+        &mut self,
+        duration: monotonic_clock::Duration,
+    ) -> wasmtime::Result<Resource<DynPollable>> {
+        if duration > 0 {
+            self.0.denied_blocking_wait = true;
+            return Err(wasmtime::format_err!(
+                "blockierendes Warten (wasi:clocks/monotonic-clock) ist in der Sandbox nicht erlaubt"
+            ));
+        }
+        let mut clocks = self.0.clocks();
+        monotonic_clock::Host::subscribe_duration(&mut clocks, 0)
+    }
+}
+
+/// Baut den gemeinsamen WASI-Linker mit nicht-blockierender Monotonic-Clock.
+///
+/// Einmal je Kategorie aufgebaut und für alle Aufrufe wiederverwendet:
+/// gleiche Sandbox, kein blockierendes `sleep`/`poll` ohne Fuel-Verbrauch.
+fn build_linker(engine: &Engine) -> Result<Linker<State>, String> {
+    let mut linker = Linker::<State>::new(engine);
+    wasmtime_wasi::p2::add_to_linker_sync(&mut linker).map_err(|error| error.to_string())?;
+    linker.allow_shadowing(true);
+    monotonic_clock::add_to_linker::<State, NonBlockingClocks>(&mut linker, |state| {
+        NonBlockingClocksView(state)
+    })
+    .map_err(|error| error.to_string())?;
+    linker.allow_shadowing(false);
+    Ok(linker)
+}
+
 /// Baut einen Store mit den übergebenen Grenzen.
 ///
 /// Gemeinsam für alle Kategorien: gleiche Sandbox, gleiche Grenzen. Eine zweite
 /// Kopie wäre eine zweite Stelle, an der die Sandbox versehentlich weiter wird.
 fn build_store(engine: &Engine, fuel: u64, memory_bytes: usize) -> Result<Store<State>, String> {
-    let limits = StoreLimitsBuilder::new().memory_size(memory_bytes).build();
+    let limits = StoreLimitsBuilder::new()
+        .memory_size(memory_bytes)
+        .table_elements(MAX_TABLE_ELEMENTS)
+        .instances(MAX_INSTANCES)
+        .memories(MAX_MEMORIES)
+        .tables(MAX_TABLES)
+        .build();
     let mut store = Store::new(
         engine,
         State {
@@ -240,6 +333,7 @@ fn build_store(engine: &Engine, fuel: u64, memory_bytes: usize) -> Result<Store<
                 limits,
                 denied_memory: false,
             },
+            denied_blocking_wait: false,
         },
     );
     store.limiter(|state| &mut state.limiter);
@@ -253,7 +347,9 @@ fn build_store(engine: &Engine, fuel: u64, memory_bytes: usize) -> Result<Store<
 /// Dieselbe Einordnung wie [`failure_message`]: über den Zustand des Stores,
 /// nicht über den Fehlertext.
 fn limit_reason(store: &Store<State>, fuel: u64, memory_bytes: usize) -> Option<String> {
-    if store.data().limiter.denied_memory {
+    if store.data().denied_blocking_wait {
+        Some("blockierendes Warten ist in der Sandbox nicht erlaubt".to_owned())
+    } else if store.data().limiter.denied_memory {
         Some(format!(
             "Speicherlimit von {memory_bytes} Bytes überschritten"
         ))
@@ -264,7 +360,8 @@ fn limit_reason(store: &Store<State>, fuel: u64, memory_bytes: usize) -> Option<
     }
 }
 
-/// Ordnet einen Abbruch ein: Speicherlimit, Fuel oder gewöhnlicher Fehler.
+/// Ordnet einen Abbruch ein: blockierendes Warten, Speicherlimit, Fuel oder
+/// gewöhnlicher Fehler.
 ///
 /// Die Einordnung liest den **Zustand** des Stores, nicht den Fehlertext. Der
 /// Text unterscheidet sich je Plattform: Unter Linux meldet eine
@@ -278,6 +375,12 @@ fn failure_message(
     memory_bytes: usize,
     reason: &str,
 ) -> String {
+    if store.data().denied_blocking_wait {
+        return format!(
+            "{} wollte blockierend warten (blockierendes Warten ist in der Sandbox nicht erlaubt)",
+            path.display()
+        );
+    }
     let memory_denied = store.data().limiter.denied_memory;
     let fuel_gone = matches!(store.get_fuel(), Ok(0) | Err(_));
     if fuel_gone && !memory_denied {
@@ -297,12 +400,12 @@ fn failure_message(
 
 /// Ein geladenes Ausgabe-Plugin.
 ///
-/// Das Laden und Übersetzen der Komponente passiert einmal; jeder Aufruf
-/// bekommt einen frischen `Store`, damit ein Plugin keine Zustände zwischen
-/// zwei Ausgaben mitschleppt.
+/// Das Laden, Übersetzen und die statische Schnittstellenprüfung (`FormatterPre`)
+/// passieren einmal; jeder Aufruf bekommt einen frischen `Store`, damit ein
+/// Plugin keine Zustände zwischen zwei Ausgaben mitschleppt.
 pub struct WasmFormatter {
     engine: Engine,
-    component: Component,
+    pre: FormatterPre<State>,
     path: PathBuf,
     fuel: u64,
     memory_bytes: usize,
@@ -349,49 +452,32 @@ impl WasmFormatter {
         memory_mb: u64,
     ) -> Result<Self, PluginError> {
         let path = path.as_ref().to_path_buf();
-        let engine = engine().map_err(|reason| PluginError::NotAComponent {
+        let (engine, component) = compile(&path)?;
+        let linker = build_linker(&engine).map_err(|reason| PluginError::NotAComponent {
             path: path.clone(),
             reason,
         })?;
 
-        let bytes = std::fs::read(&path).map_err(|error| PluginError::Unreadable {
-            path: path.clone(),
-            reason: error.to_string(),
-        })?;
-
-        let component =
-            Component::new(&engine, &bytes).map_err(|error| PluginError::NotAComponent {
-                path: path.clone(),
-                reason: first_line(&error.to_string()),
-            })?;
-
-        // Die Schnittstelle prüfen, bevor sie gebraucht wird: Ein Fehler beim
-        // Laden nennt den Pfad, ein Fehler beim ersten Export wäre später und
-        // schwerer zuzuordnen.
-        let probe = Self {
-            engine: engine.clone(),
-            component: component.clone(),
-            path: path.clone(),
-            fuel,
-            memory_bytes: usize::try_from(memory_mb.saturating_mul(1024 * 1024))
-                .unwrap_or(usize::MAX),
-        };
-        // Die Prüfung läuft mit eigenen, großzügigen Grenzen: Sie soll die
-        // Schnittstelle belegen, nicht die Grenzen des Betreibers vorwegnehmen.
-        // Mit den Betriebsgrenzen wäre ein kleines Fuel-Limit schon beim Laden
-        // ein Fehler — und würde als „fremde Schnittstelle" gemeldet, was
-        // falsch wäre.
-        probe
-            .probe()
-            .map_err(|reason| PluginError::ForeignInterface {
+        // Statische Schnittstellenprüfung ohne Gast-Instanziierung: Weder wird
+        // Gast-Code ausgeführt noch unbegrenzter Gast-Speicher allokiert.
+        let instance_pre =
+            linker
+                .instantiate_pre(&component)
+                .map_err(|error| PluginError::ForeignInterface {
+                    path: path.clone(),
+                    expected: ABI,
+                    reason: first_line(&error.to_string()),
+                })?;
+        let pre =
+            FormatterPre::new(instance_pre).map_err(|error| PluginError::ForeignInterface {
                 path: path.clone(),
                 expected: ABI,
-                reason,
+                reason: first_line(&error.to_string()),
             })?;
 
         Ok(Self {
             engine,
-            component,
+            pre,
             path,
             fuel,
             memory_bytes: usize::try_from(memory_mb.saturating_mul(1024 * 1024))
@@ -410,18 +496,11 @@ impl WasmFormatter {
         build_store(&self.engine, fuel, memory_bytes)
     }
 
-    /// Instanziiert die Komponente in einen fertigen Store.
+    /// Instanziiert die vorkompilierte Komponente in einen fertigen Store.
     fn instantiate_in(&self, store: &mut Store<State>) -> Result<Formatter, String> {
-        let mut linker = Linker::<State>::new(&self.engine);
-        wasmtime_wasi::p2::add_to_linker_sync(&mut linker).map_err(|error| error.to_string())?;
-        Formatter::instantiate(store, &self.component, &linker)
+        self.pre
+            .instantiate(store)
             .map_err(|error| first_line(&error.to_string()))
-    }
-
-    /// Prüft beim Laden, dass die Schnittstelle stimmt — mit eigenen Grenzen.
-    fn probe(&self) -> Result<(), String> {
-        let mut store = self.build_store(PROBE_FUEL, usize::MAX)?;
-        self.instantiate_in(&mut store).map(|_| ())
     }
 }
 
@@ -502,12 +581,12 @@ fn first_line(message: &str) -> String {
 
 /// Ein geladenes Gruppierungs-Plugin.
 ///
-/// Dieselbe Mechanik wie beim Formatter: Die Komponente wird einmal übersetzt,
-/// jeder Aufruf bekommt einen frischen `Store` mit eigener Sandbox und eigenen
-/// Grenzen.
+/// Dieselbe Mechanik wie beim Formatter: Die Komponente wird einmal übersetzt
+/// und statisch gegen die WIT-Schnittstelle geprüft (`ClustererPre`), jeder
+/// Aufruf bekommt einen frischen `Store` mit eigener Sandbox und eigenen Grenzen.
 pub struct WasmClusterer {
     engine: Engine,
-    component: Component,
+    pre: cluster_wit::ClustererPre<State>,
     path: PathBuf,
     /// Der Name, unter dem die Gruppen gespeichert werden.
     name: String,
@@ -550,21 +629,11 @@ impl WasmClusterer {
         memory_mb: u64,
     ) -> Result<Self, PluginError> {
         let path = path.as_ref().to_path_buf();
-        let engine = engine().map_err(|reason| PluginError::NotAComponent {
+        let (engine, component) = compile(&path)?;
+        let linker = build_linker(&engine).map_err(|reason| PluginError::NotAComponent {
             path: path.clone(),
             reason,
         })?;
-
-        let bytes = std::fs::read(&path).map_err(|error| PluginError::Unreadable {
-            path: path.clone(),
-            reason: error.to_string(),
-        })?;
-
-        let component =
-            Component::new(&engine, &bytes).map_err(|error| PluginError::NotAComponent {
-                path: path.clone(),
-                reason: first_line(&error.to_string()),
-            })?;
 
         // Der Name kommt aus dem Dateinamen: „cluster-demo.wasm" wird zu
         // „cluster-demo". Er landet in `clusters.method` und ist damit die
@@ -578,25 +647,25 @@ impl WasmClusterer {
         let memory_bytes =
             usize::try_from(memory_mb.saturating_mul(1024 * 1024)).unwrap_or(usize::MAX);
 
-        let probe = Self {
-            engine: engine.clone(),
-            component: component.clone(),
-            path: path.clone(),
-            name: name.clone(),
-            fuel,
-            memory_bytes,
-        };
-        probe
-            .probe()
-            .map_err(|reason| PluginError::ForeignInterface {
+        let instance_pre =
+            linker
+                .instantiate_pre(&component)
+                .map_err(|error| PluginError::ForeignInterface {
+                    path: path.clone(),
+                    expected: CLUSTERING_ABI,
+                    reason: first_line(&error.to_string()),
+                })?;
+        let pre = cluster_wit::ClustererPre::new(instance_pre).map_err(|error| {
+            PluginError::ForeignInterface {
                 path: path.clone(),
                 expected: CLUSTERING_ABI,
-                reason,
-            })?;
+                reason: first_line(&error.to_string()),
+            }
+        })?;
 
         Ok(Self {
             engine,
-            component,
+            pre,
             path,
             name,
             fuel,
@@ -610,18 +679,11 @@ impl WasmClusterer {
         &self.path
     }
 
-    /// Instanziiert die Komponente in einen fertigen Store.
+    /// Instanziiert die vorkompilierte Komponente in einen fertigen Store.
     fn instantiate_in(&self, store: &mut Store<State>) -> Result<cluster_wit::Clusterer, String> {
-        let mut linker = Linker::<State>::new(&self.engine);
-        wasmtime_wasi::p2::add_to_linker_sync(&mut linker).map_err(|error| error.to_string())?;
-        cluster_wit::Clusterer::instantiate(store, &self.component, &linker)
+        self.pre
+            .instantiate(store)
             .map_err(|error| first_line(&error.to_string()))
-    }
-
-    /// Prüft beim Laden die Schnittstelle — mit eigenen, großzügigen Grenzen.
-    fn probe(&self) -> Result<(), String> {
-        let mut store = build_store(&self.engine, PROBE_FUEL, usize::MAX)?;
-        self.instantiate_in(&mut store).map(|_| ())
     }
 
     /// Ordnet einen Abbruch ein; wie beim Formatter über den Store-Zustand.
@@ -883,8 +945,28 @@ impl WasmEmbedder {
     }
 }
 
-/// Liest eine Komponente und übersetzt sie.
+/// Liest eine Komponente mit Größenobergrenze und übersetzt sie.
 fn compile(path: &Path) -> Result<(Engine, Component), PluginError> {
+    let metadata = std::fs::metadata(path).map_err(|error| PluginError::Unreadable {
+        path: path.to_path_buf(),
+        reason: error.to_string(),
+    })?;
+    if !metadata.is_file() {
+        return Err(PluginError::Unreadable {
+            path: path.to_path_buf(),
+            reason: "Pfad ist keine reguläre Datei.".to_owned(),
+        });
+    }
+    if metadata.len() > MAX_PLUGIN_BYTES {
+        return Err(PluginError::Unreadable {
+            path: path.to_path_buf(),
+            reason: format!(
+                "Komponente ist {} Bytes groß und überschreitet das Limit von {MAX_PLUGIN_BYTES} Bytes.",
+                metadata.len()
+            ),
+        });
+    }
+
     let engine = engine().map_err(|reason| PluginError::NotAComponent {
         path: path.to_path_buf(),
         reason,
@@ -920,13 +1002,10 @@ fn instantiate(
                 reason,
             }
         })?;
-    let mut linker = Linker::<State>::new(engine);
-    wasmtime_wasi::p2::add_to_linker_sync(&mut linker)
-        .map_err(|error| error.to_string())
-        .map_err(|reason| PluginError::NotAComponent {
-            path: path.to_path_buf(),
-            reason,
-        })?;
+    let linker = build_linker(engine).map_err(|reason| PluginError::NotAComponent {
+        path: path.to_path_buf(),
+        reason,
+    })?;
 
     match embed_wit::Embedder::instantiate(&mut store, component, &linker) {
         Ok(instance) => Ok((store, instance)),
@@ -979,7 +1058,11 @@ impl FaceEmbedder for WasmEmbedder {
             .map_err(|_| VisionError::Inference("Plugin-Sperre vergiftet".to_owned()))?;
         let ready = &mut *guard;
 
-        // Fuel wird je Aufruf neu gesetzt; ein Lauf verbraucht es.
+        // Speicherablehnung, Warte-Verbot und Fuel gelten je Aufruf frisch:
+        // Ein früherer fehlgeschlagener Aufruf darf die Klassifikation des
+        // nächsten nicht verfälschen.
+        ready.store.data_mut().limiter.denied_memory = false;
+        ready.store.data_mut().denied_blocking_wait = false;
         ready
             .store
             .set_fuel(self.fuel)
@@ -1003,5 +1086,38 @@ impl FaceEmbedder for WasmEmbedder {
 
     fn model_name(&self) -> &ModelName {
         &self.model
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use wasmtime::ResourceLimiter as _;
+
+    use super::*;
+
+    // wasm-sandbox-hardening AC-4: `build_store` begrenzt neben `memory_size`
+    // auch `table_elements`, `instances`, `memories` und `tables`.
+    #[test]
+    fn store_limits_enforce_resource_bounds() {
+        let engine = engine().expect("Engine");
+        let mut store = build_store(&engine, DEFAULT_FUEL, 1024 * 1024).expect("Store");
+        let limiter = &mut store.data_mut().limiter;
+
+        assert!(
+            !limiter
+                .memory_growing(0, 2 * 1024 * 1024, None)
+                .expect("memory_growing"),
+            "Speicher über 1 MiB muss abgelehnt werden"
+        );
+        assert!(limiter.denied_memory);
+        assert!(
+            !limiter
+                .table_growing(0, MAX_TABLE_ELEMENTS + 1, None)
+                .expect("table_growing"),
+            "Tabellen über MAX_TABLE_ELEMENTS müssen abgelehnt werden"
+        );
+        assert_eq!(limiter.limits.instances(), MAX_INSTANCES);
+        assert_eq!(limiter.limits.memories(), MAX_MEMORIES);
+        assert_eq!(limiter.limits.tables(), MAX_TABLES);
     }
 }

@@ -208,6 +208,25 @@ fn ci_runs_audit_and_coverage() {
     );
 }
 
+// wasm-sandbox-hardening AC-7: `wasmtime` läuft ohne `cache`- und `profiling`-
+// Features, sodass `option-ext` (MPL-2.0) und `ittapi` (GPL-2.0-only/BSD-3-Clause)
+// nicht mehr im Abhängigkeitsgraphen stehen.
+#[test]
+fn wasmtime_avoids_cache_and_profiling_crates() {
+    let packages: Vec<String> = package_licenses().into_iter().map(|(pkg, _)| pkg).collect();
+    for forbidden in [
+        "option-ext ",
+        "wasmtime-internal-cache ",
+        "ittapi ",
+        "ittapi-sys ",
+    ] {
+        assert!(
+            !packages.iter().any(|pkg| pkg.starts_with(forbidden)),
+            "unnötige Wasmtime-Abhängigkeit `{forbidden}` noch im Graphen"
+        );
+    }
+}
+
 // constitution.md Strikte Regeln 9 / Lizenzhinweise: Die NOTICE-Datei nennt die
 // ausgelieferten Laufzeitbestandteile und die Herkunft der Modelle.
 #[test]

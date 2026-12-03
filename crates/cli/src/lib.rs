@@ -474,6 +474,32 @@ pub fn select_embedder(config: &Config) -> Result<Box<dyn FaceEmbedder>, CliErro
             (Vec::new(), String::new())
         } else {
             let model_path = Path::new(&config.plugins.embedding_model);
+            let metadata = std::fs::metadata(model_path).map_err(|error| {
+                CliError::Plugin(photopersons_adapter_plugin::PluginError::Unreadable {
+                    path: model_path.to_path_buf(),
+                    reason: error.to_string(),
+                })
+            })?;
+            if !metadata.is_file() {
+                return Err(CliError::Plugin(
+                    photopersons_adapter_plugin::PluginError::Unreadable {
+                        path: model_path.to_path_buf(),
+                        reason: "Pfad ist keine reguläre Datei.".to_owned(),
+                    },
+                ));
+            }
+            if metadata.len() > photopersons_adapter_vision::MAX_MODEL_BYTES {
+                return Err(CliError::Plugin(
+                    photopersons_adapter_plugin::PluginError::Unreadable {
+                        path: model_path.to_path_buf(),
+                        reason: format!(
+                            "Modell ist {} Bytes groß und überschreitet das Limit von {} Bytes.",
+                            metadata.len(),
+                            photopersons_adapter_vision::MAX_MODEL_BYTES
+                        ),
+                    },
+                ));
+            }
             let bytes = std::fs::read(model_path).map_err(|error| {
                 CliError::Plugin(photopersons_adapter_plugin::PluginError::Unreadable {
                     path: model_path.to_path_buf(),

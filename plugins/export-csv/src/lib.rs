@@ -46,9 +46,16 @@ impl Guest for Csv {
     }
 }
 
-/// Setzt ein Feld in Anführungszeichen und verdoppelt enthaltene Anführungen.
+/// Setzt ein Feld in Anführungszeichen, verdoppelt enthaltene Anführungen und
+/// entschärft führende Formelzeichen (`=`, `+`, `-`, `@`, `\t`, `\r`), damit
+/// Tabellenkalkulationen Namen oder Pfade nicht als Formel ausführen.
 fn quote(value: &str) -> String {
-    format!("\"{}\"", value.replace('"', "\"\""))
+    let safe = if value.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        format!("'{value}")
+    } else {
+        value.to_owned()
+    };
+    format!("\"{}\"", safe.replace('"', "\"\""))
 }
 
 export!(Csv);

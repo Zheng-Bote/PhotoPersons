@@ -172,11 +172,12 @@ impl Labels {
         points: &[FaceId],
         answers: &[(FaceId, Option<u32>)],
     ) -> Result<Self, ClusteringError> {
+        let expected: std::collections::HashSet<FaceId> = points.iter().copied().collect();
         let mut by_face: std::collections::HashMap<FaceId, Option<u32>> =
             std::collections::HashMap::with_capacity(answers.len());
 
         for (face, group) in answers {
-            if !points.contains(face) {
+            if !expected.contains(face) {
                 return Err(ClusteringError::Invalid(format!(
                     "das verfahren nennt ein unbekanntes gesicht: {face}"
                 )));
@@ -1106,5 +1107,27 @@ mod tests {
 
         let error = Labels::from_answers(&points, &answers).expect_err("Lücke");
         assert!(error.to_string().contains("lückenlos"), "{error}");
+    }
+
+    // wasm-sandbox-hardening AC-5: `from_answers` prüft unbekannte Gesichter in
+    // O(N) via HashSet und skaliert sauber auf große Gesichtslisten.
+    #[test]
+    fn from_answers_scales_linearly_with_many_faces() {
+        let count = 20_000_u64;
+        let points: Vec<FaceId> = (1..=count).map(FaceId::new).collect();
+        let answers: Vec<(FaceId, Option<u32>)> = points
+            .iter()
+            .rev()
+            .enumerate()
+            .map(|(index, face)| (*face, Some(u32::try_from(index % 10).expect("gruppe"))))
+            .collect();
+
+        let labels = Labels::from_answers(&points, &answers).expect("gültige Antwort");
+        assert_eq!(labels.assignments().len(), 20_000);
+        assert_eq!(labels.group_count(), 10);
+
+        let mut with_unknown = answers;
+        with_unknown.push((FaceId::new(count + 1), Some(0)));
+        assert!(Labels::from_answers(&points, &with_unknown).is_err());
     }
 }
